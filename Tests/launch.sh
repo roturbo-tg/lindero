@@ -9,7 +9,8 @@ xcrun simctl bootstatus "$device" -b
 xcrun simctl install "$device" build/sim/Lindero.app
 mkdir -p build/shots
 
-alive() { xcrun simctl spawn "$device" launchctl list | grep -q "$id"; }
+# The list goes through a variable: with pipefail, "grep -q" ending early would look like a failure.
+alive() { local running; running=$(xcrun simctl spawn "$device" launchctl list); [[ $running == *"$id"* ]]; }
 
 xcrun simctl launch "$device" $id
 sleep 10
