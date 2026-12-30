@@ -39,4 +39,15 @@ alive || { echo "Closed by itself with saved tabs"; exit 1; }
 for file in "$folder"/state-unreadable-*; do
     [ ! -e "$file" ] || { echo "Saved tabs could not be read"; exit 1; }
 done
+
+# The same tabs with an emoji icon and a custom color.
+xcrun simctl terminate "$device" $id
+sed -e 's/"icon":"server.rack"/"icon":"🌮","customColor":12597547/' Tests/state.json > "$folder/state.json"
+xcrun simctl launch "$device" $id
+sleep 40
+xcrun simctl io "$device" screenshot build/shots/4-emoji-and-custom-color.png
+alive || { echo "Closed by itself with an emoji icon"; exit 1; }
+for file in "$folder"/state-unreadable-*; do
+    [ ! -e "$file" ] || { echo "Emoji and custom color could not be read"; exit 1; }
+done
 echo "Launch checks passed"

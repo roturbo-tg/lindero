@@ -151,13 +151,13 @@ private struct WorkspaceEditor: View {
         NavigationStack {
             Form {
                 TextField("Name", text: $name).font(.title3)
-                Section("Colour") {
+                Section("Color") {
                     Swatches(options: WorkspaceColor.allCases, selected: customColor == nil ? color : nil,
                              color: { Theme($0).selected }, label: \.label) {
                         color = $0
                         customColor = nil
                     }
-                    ColorPicker("Custom colour", selection: Binding(
+                    ColorPicker("Custom color", selection: Binding(
                         get: { customColor.map { Color(hex: $0) } ?? theme.selected }, set: { customColor = $0.hex }),
                                 supportsOpacity: false)
                     preview
