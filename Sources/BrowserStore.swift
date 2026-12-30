@@ -75,6 +75,8 @@ final class BrowserStore: ObservableObject {
 
     // MARK: Pages
 
+    func followSystemAppearance() { loaded.values.forEach { $0.followSystemAppearance() } }
+
     private func showActiveTab() {
         let id = activeTabID
         if loaded[id] == nil, let text = state.active.activeTab?.url, let url = URL(string: text) {

@@ -50,7 +50,13 @@ final class WebTab: NSObject, ObservableObject {
             refresh?.endRefreshing()
         }, for: .valueChanged)
         webView.scrollView.refreshControl = refresh
+        followSystemAppearance()
         watch()
+    }
+
+    /// The interface is always dark, but pages should go by the iPad's own light or dark setting.
+    func followSystemAppearance() {
+        webView.overrideUserInterfaceStyle = UIScreen.main.traitCollection.userInterfaceStyle
     }
 
     private func watch() {

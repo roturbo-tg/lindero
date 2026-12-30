@@ -13,7 +13,7 @@ struct LinderoApp: App {
                 .statusBarHidden(true)
         }
         .onChange(of: phase) {
-            if phase != .active { store.saveEverything() }
+            if phase == .active { store.followSystemAppearance() } else { store.saveEverything() }
         }
     }
 }
