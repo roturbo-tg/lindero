@@ -2,7 +2,7 @@
 # Opens the simulator build with some saved tabs and checks that it stays open, saves, and loads a page.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-id=io.github.rhern4892.lindero
+id=app.lindero.browser
 device=$(xcrun simctl list devices available | grep -E 'iPad' | grep -oE '[0-9A-F-]{36}' | head -n 1)
 echo "Simulator: $device"
 xcrun simctl bootstatus "$device" -b

@@ -6,7 +6,7 @@
 	<key>CFBundleDisplayName</key><string>Lindero</string>
 	<key>CFBundleName</key><string>Lindero</string>
 	<key>CFBundleExecutable</key><string>Lindero</string>
-	<key>CFBundleIdentifier</key><string>io.github.rhern4892.lindero</string>
+	<key>CFBundleIdentifier</key><string>app.lindero.browser</string>
 	<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
 	<key>CFBundlePackageType</key><string>APPL</string>
 	<key>CFBundleShortVersionString</key><string>0.1</string>
