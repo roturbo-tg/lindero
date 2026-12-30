@@ -1,0 +1,47 @@
+name: Build
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: build
+  cancel-in-progress: true
+env:
+  BUILD_NUMBER: ${{ github.run_number }}
+jobs:
+  ipa:
+    # Either kind of Mac makes the same app; GitHub is sometimes short of one of them.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the tab, group and address rules
+        run: |
+          mkdir -p build
+          swiftc -swift-version 5 Sources/Model.swift Tests/main.swift -o build/tests
+          build/tests
+      - run: ./build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Lindero-ipa-${{ matrix.os }}
+          path: build/Lindero.ipa
+          if-no-files-found: error
+  launch:
+    # Starts the app on a simulated iPad, to catch a crash at launch before anyone installs it.
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./build.sh sim
+      - run: Tests/launch.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Lindero-screenshots
+          path: build/shots

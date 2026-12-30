@@ -1,0 +1,341 @@
+import Foundation
+
+// Everything the app saves, and every rule about tabs, groups and workspaces.
+// Only Foundation is used, so Tests/main.swift can check it without an iPad.
+
+struct BrowserTab: Codable, Identifiable, Equatable {
+    var id = UUID()
+    var title = "New tab"
+    /// nil means the new tab page.
+    var url: String?
+    var groupID: UUID?
+}
+
+enum GroupColor: String, Codable, CaseIterable {
+    case grey, blue, red, yellow, green, pink, purple, cyan, orange
+}
+
+struct TabGroup: Codable, Identifiable, Equatable {
+    var id = UUID()
+    var name: String
+    var color: GroupColor
+    var isOpen = true
+}
+
+enum WorkspaceColor: String, Codable, CaseIterable {
+    case graphite, green, slate, teal, blue, purple, pink, red, orange
+}
+
+/// One entry in the tab strip: a loose tab, or a group with its tabs.
+enum StripSection: Identifiable, Equatable {
+    case tab(BrowserTab)
+    case group(TabGroup, [BrowserTab])
+
+    var id: UUID {
+        switch self {
+        case .tab(let tab): return tab.id
+        case .group(let group, _): return group.id
+        }
+    }
+}
+
+struct Workspace: Codable, Identifiable, Equatable {
+    var id = UUID()
+    var name: String
+    var color: WorkspaceColor
+    /// An SF Symbol name.
+    var icon: String
+    var isPinned = true
+    /// The "Default window" entry. It can't be deleted.
+    var isDefault = false
+    /// In strip order. Tabs of one group always sit next to each other.
+    var tabs: [BrowserTab]
+    var groups: [TabGroup] = []
+    var activeTabID: UUID
+
+    init(name: String, color: WorkspaceColor, icon: String, isPinned: Bool = true, isDefault: Bool = false) {
+        let first = BrowserTab()
+        self.name = name
+        self.color = color
+        self.icon = icon
+        self.isPinned = isPinned
+        self.isDefault = isDefault
+        self.tabs = [first]
+        self.activeTabID = first.id
+    }
+
+    var activeTab: BrowserTab? { tabs.first { $0.id == activeTabID } }
+
+    var sections: [StripSection] {
+        var result: [StripSection] = []
+        var done = Set<UUID>()
+        for tab in tabs {
+            guard let groupID = tab.groupID, let group = groups.first(where: { $0.id == groupID }) else {
+                result.append(.tab(tab))
+                continue
+            }
+            if done.insert(groupID).inserted {
+                result.append(.group(group, tabs.filter { $0.groupID == groupID }))
+            }
+        }
+        return result
+    }
+
+    func index(of tabID: UUID) -> Int? { tabs.firstIndex { $0.id == tabID } }
+
+    /// Puts the saved rules back in force: groups stay together, empty groups go, there is always an active tab.
+    mutating func normalize() {
+        let known = Set(groups.map(\.id))
+        for i in tabs.indices {
+            if let groupID = tabs[i].groupID, !known.contains(groupID) { tabs[i].groupID = nil }
+        }
+        tabs = sections.flatMap { section -> [BrowserTab] in
+            switch section {
+            case .tab(let tab): return [tab]
+            case .group(_, let members): return members
+            }
+        }
+        let used = Set(tabs.compactMap(\.groupID))
+        groups.removeAll { !used.contains($0.id) }
+        if tabs.isEmpty { tabs = [BrowserTab()] }
+        if index(of: activeTabID) == nil { activeTabID = tabs[0].id }
+    }
+
+    // MARK: Tabs
+
+    /// At the end of the strip, or at the end of a group.
+    @discardableResult
+    mutating func addTab(url: String? = nil, inGroup groupID: UUID? = nil, activate: Bool = true) -> UUID {
+        let tab = BrowserTab(title: url ?? "New tab", url: url, groupID: groupID)
+        if let groupID, let last = tabs.lastIndex(where: { $0.groupID == groupID }) {
+            tabs.insert(tab, at: last + 1)
+        } else {
+            tabs.append(tab)
+        }
+        finishAdding(tab, activate: activate)
+        return tab.id
+    }
+
+    /// Right after another tab and in its group, the way links open.
+    @discardableResult
+    mutating func addTab(url: String?, after otherID: UUID, activate: Bool) -> UUID {
+        guard let at = index(of: otherID) else { return addTab(url: url, activate: activate) }
+        let tab = BrowserTab(title: url ?? "New tab", url: url, groupID: tabs[at].groupID)
+        tabs.insert(tab, at: at + 1)
+        finishAdding(tab, activate: activate)
+        return tab.id
+    }
+
+    private mutating func finishAdding(_ tab: BrowserTab, activate: Bool) {
+        if activate {
+            activeTabID = tab.id
+            if let i = groups.firstIndex(where: { $0.id == tab.groupID }) { groups[i].isOpen = true }
+        }
+        normalize()
+    }
+
+    /// Closes tabs. If the active one goes, the next tab after it is shown, or the one before it.
+    @discardableResult
+    mutating func closeTabs(_ ids: Set<UUID>) -> [BrowserTab] {
+        let closed = tabs.filter { ids.contains($0.id) }
+        if ids.contains(activeTabID), let at = index(of: activeTabID) {
+            let next = tabs[at...].first { !ids.contains($0.id) } ?? tabs[..<at].last { !ids.contains($0.id) }
+            if let next { activeTabID = next.id }
+        }
+        tabs.removeAll { ids.contains($0.id) }
+        normalize()
+        return closed
+    }
+
+    /// Dropping a tab on another one puts it in that place and in that tab's group.
+    mutating func moveTab(_ id: UUID, onto targetID: UUID) {
+        guard id != targetID, let from = index(of: id), let to = index(of: targetID) else { return }
+        var tab = tabs.remove(at: from)
+        guard let target = index(of: targetID) else { return }
+        tab.groupID = tabs[target].groupID
+        // Moving down lands after the target, moving up lands before it.
+        tabs.insert(tab, at: from < to ? target + 1 : target)
+        normalize()
+    }
+
+    /// nil takes the tab out of its group and puts it at the end of the strip.
+    mutating func moveTab(_ id: UUID, toGroup groupID: UUID?) {
+        guard let from = index(of: id), tabs[from].groupID != groupID else { return }
+        var tab = tabs.remove(at: from)
+        tab.groupID = groupID
+        if let groupID, let last = tabs.lastIndex(where: { $0.groupID == groupID }) {
+            tabs.insert(tab, at: last + 1)
+        } else {
+            tabs.append(tab)
+        }
+        normalize()
+    }
+
+    // MARK: Groups
+
+    @discardableResult
+    mutating func makeGroup(with tabID: UUID, name: String, color: GroupColor) -> UUID? {
+        guard let i = index(of: tabID) else { return nil }
+        let group = TabGroup(name: name, color: color)
+        groups.append(group)
+        // Taking a tab out of the middle of a group must not split that group.
+        if let old = tabs[i].groupID, let last = tabs.lastIndex(where: { $0.groupID == old }) {
+            var tab = tabs.remove(at: i)
+            tab.groupID = group.id
+            tabs.insert(tab, at: last)
+        } else {
+            tabs[i].groupID = group.id
+        }
+        normalize()
+        return group.id
+    }
+
+    mutating func ungroup(_ groupID: UUID) {
+        for i in tabs.indices where tabs[i].groupID == groupID { tabs[i].groupID = nil }
+        normalize()
+    }
+
+    mutating func updateGroup(_ groupID: UUID, _ change: (inout TabGroup) -> Void) {
+        guard let i = groups.firstIndex(where: { $0.id == groupID }) else { return }
+        change(&groups[i])
+    }
+}
+
+enum SearchEngine: String, Codable, CaseIterable {
+    case google, bing, duckDuckGo, brave
+
+    var name: String {
+        switch self {
+        case .google: return "Google"
+        case .bing: return "Bing"
+        case .duckDuckGo: return "DuckDuckGo"
+        case .brave: return "Brave Search"
+        }
+    }
+
+    func url(for text: String) -> URL? {
+        let base: String
+        switch self {
+        case .google: base = "https://www.google.com/search"
+        case .bing: base = "https://www.bing.com/search"
+        case .duckDuckGo: base = "https://duckduckgo.com/"
+        case .brave: base = "https://search.brave.com/search"
+        }
+        // URLComponents leaves "+" alone, but servers read it as a space.
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~")
+        guard let query = text.addingPercentEncoding(withAllowedCharacters: allowed) else { return nil }
+        return URL(string: base + "?q=" + query)
+    }
+}
+
+struct ClosedTab: Codable, Equatable {
+    var url: String
+    var title: String
+    var workspaceID: UUID
+}
+
+struct BrowserState: Codable, Equatable {
+    var version = 1
+    var workspaces: [Workspace]
+    var activeWorkspaceID: UUID
+    var isTabListPinned = false
+    var searchEngine = SearchEngine.google
+    var recentlyClosed: [ClosedTab] = []
+
+    init() {
+        let first = Workspace(name: "Default window", color: .graphite, icon: "macwindow", isDefault: true)
+        workspaces = [first]
+        activeWorkspaceID = first.id
+    }
+
+    var activeIndex: Int { workspaces.firstIndex { $0.id == activeWorkspaceID } ?? 0 }
+
+    var active: Workspace {
+        get { workspaces[activeIndex] }
+        set { workspaces[activeIndex] = newValue }
+    }
+
+    mutating func normalize() {
+        if workspaces.isEmpty { self = BrowserState() }
+        for i in workspaces.indices { workspaces[i].normalize() }
+        if !workspaces.contains(where: { $0.id == activeWorkspaceID }) { activeWorkspaceID = workspaces[0].id }
+    }
+
+    mutating func updateTab(_ id: UUID, _ change: (inout BrowserTab) -> Void) {
+        for w in workspaces.indices {
+            if let t = workspaces[w].index(of: id) {
+                change(&workspaces[w].tabs[t])
+                return
+            }
+        }
+    }
+
+    mutating func closeTabs(_ ids: Set<UUID>, in workspaceID: UUID) {
+        guard let w = workspaces.firstIndex(where: { $0.id == workspaceID }) else { return }
+        for tab in workspaces[w].closeTabs(ids) {
+            if let url = tab.url {
+                recentlyClosed.append(ClosedTab(url: url, title: tab.title, workspaceID: workspaceID))
+            }
+        }
+        recentlyClosed = Array(recentlyClosed.suffix(25))
+    }
+
+    mutating func reopenLastClosed() {
+        guard let last = recentlyClosed.popLast() else { return }
+        if workspaces.contains(where: { $0.id == last.workspaceID }) { activeWorkspaceID = last.workspaceID }
+        let id = active.addTab(url: last.url)
+        updateTab(id) { $0.title = last.title }
+    }
+
+    mutating func moveTab(_ id: UUID, toWorkspace targetID: UUID) {
+        guard let from = workspaces.firstIndex(where: { $0.index(of: id) != nil }),
+              let to = workspaces.firstIndex(where: { $0.id == targetID }), from != to,
+              var tab = workspaces[from].closeTabs([id]).first else { return }
+        tab.groupID = nil
+        workspaces[to].tabs.append(tab)
+        workspaces[to].normalize()
+    }
+
+    mutating func deleteWorkspace(_ id: UUID) {
+        guard let workspace = workspaces.first(where: { $0.id == id }), !workspace.isDefault else { return }
+        workspaces.removeAll { $0.id == id }
+        normalize()
+    }
+}
+
+/// Decides whether typed text is an address or a search.
+enum AddressParser {
+    static func url(for input: String, engine: SearchEngine) -> URL? {
+        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return nil }
+        let lower = text.lowercased()
+        if lower.hasPrefix("http://") || lower.hasPrefix("https://") || lower == "about:blank" {
+            if let url = URL(string: text) { return url }
+            return engine.url(for: text)
+        }
+        guard !text.contains(where: \.isWhitespace), !text.contains("@") else { return engine.url(for: text) }
+
+        let hostAndPort = text.prefix { !"/?#".contains($0) }
+        let pieces = hostAndPort.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+        guard pieces.count <= 2, let host = pieces.first?.lowercased(), !host.isEmpty else { return engine.url(for: text) }
+        var hasPort = false
+        if pieces.count == 2 {
+            guard let port = Int(pieces[1]), (1...65535).contains(port) else { return engine.url(for: text) }
+            hasPort = true
+        }
+        let labels = host.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+        let valid = labels.allSatisfy { label in
+            !label.isEmpty && label.allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
+        }
+        guard valid else { return engine.url(for: text) }
+
+        let isIP = labels.count == 4 && labels.allSatisfy { UInt8($0) != nil }
+        let isLocal = isIP || host == "localhost" || host.hasSuffix(".local") || host.hasSuffix(".lan")
+            || (labels.count == 1 && hasPort)
+        if isLocal { return URL(string: "http://" + text) }
+        // "3.5" is a search, "example.com" is an address.
+        guard labels.count > 1, let last = labels.last, last.contains(where: \.isLetter) else { return engine.url(for: text) }
+        return URL(string: "https://" + text)
+    }
+}

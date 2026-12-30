@@ -1,0 +1,7 @@
+{"version":1,"activeWorkspaceID":"00000000-0000-0000-0000-0000000000A1","isTabListPinned":true,"searchEngine":"google","recentlyClosed":[],
+"workspaces":[{"id":"00000000-0000-0000-0000-0000000000A1","name":"Test","color":"green","icon":"server.rack","isPinned":true,"isDefault":true,
+"activeTabID":"00000000-0000-0000-0000-0000000000B1",
+"groups":[{"id":"00000000-0000-0000-0000-0000000000C1","name":"READING","color":"cyan","isOpen":true}],
+"tabs":[{"id":"00000000-0000-0000-0000-0000000000B1","title":"Loading","url":"https://example.com/","groupID":"00000000-0000-0000-0000-0000000000C1"},
+{"id":"00000000-0000-0000-0000-0000000000B2","title":"WebKit","url":"https://webkit.org/","groupID":"00000000-0000-0000-0000-0000000000C1"},
+{"id":"00000000-0000-0000-0000-0000000000B3","title":"New tab"}]}]}

@@ -1,0 +1,75 @@
+import Foundation
+
+var failures = 0
+func check(_ ok: Bool, _ what: String, line: Int = #line) {
+    if !ok { failures += 1; print("FAILED line \(line): \(what)") }
+}
+
+// Addresses
+func address(_ text: String) -> String { AddressParser.url(for: text, engine: .google)?.absoluteString ?? "nil" }
+let search = "https://www.google.com/search?q="
+check(address("example.com") == "https://example.com", "plain host")
+check(address(" example.com/a?b=c ") == "https://example.com/a?b=c", "path and spaces around")
+check(address("192.168.1.10:8096/web") == "http://192.168.1.10:8096/web", "LAN address")
+check(address("server:8080") == "http://server:8080", "one word with a port")
+check(address("nas.local") == "http://nas.local", "local name")
+check(address("https://a.b/c") == "https://a.b/c", "full address")
+check(address("cats and dogs") == search + "cats%20and%20dogs", "search")
+check(address("c++") == search + "c%2B%2B", "plus signs survive")
+check(address("3.5") == search + "3.5", "number is a search")
+check(address("sonarr") == search + "sonarr", "one word is a search")
+check(address("me@example.com") == search + "me%40example.com", "email is a search")
+check(address("   ") == "nil", "empty")
+
+// Tabs and groups
+var w = Workspace(name: "Test", color: .green, icon: "star")
+let a = w.tabs[0].id
+let b = w.addTab(url: "https://b.example")
+let c = w.addTab(url: "https://c.example")
+let d = w.addTab(url: "https://d.example")
+check(w.activeTabID == d, "new tab becomes active")
+let g = w.makeGroup(with: b, name: "G", color: .blue)!
+w.moveTab(d, toGroup: g)
+check(w.tabs.map(\.id) == [a, b, d, c], "a group stays together")
+check(w.sections.count == 3, "loose, group, loose")
+let e = w.addTab(url: "https://e.example", after: b, activate: false)
+check(w.tabs.map(\.id) == [a, b, e, d, c] && w.tabs[2].groupID == g, "links open next to their tab, in its group")
+check(w.activeTabID == d, "background tab does not take over")
+w.closeTabs([d])
+check(w.activeTabID == c, "next tab after closing")
+w.closeTabs([c])
+check(w.activeTabID == e, "previous tab when there is no next one")
+w.moveTab(a, onto: e)
+check(w.tabs.map(\.id) == [b, e, a] && w.tabs[2].groupID == g, "moving down lands after, in the group")
+w.moveTab(a, onto: b)
+check(w.tabs.map(\.id) == [a, b, e], "moving up lands before")
+let g2 = w.makeGroup(with: b, name: "H", color: .red)!
+check(w.tabs.map(\.id) == [a, e, b] && w.groups.count == 2, "new group from the middle of another")
+w.ungroup(g)
+check(w.groups.map(\.id) == [g2] && w.tabs.count == 3, "ungroup keeps the tabs")
+w.closeTabs([b])
+check(w.groups.isEmpty, "empty groups go away")
+w.closeTabs(Set(w.tabs.map(\.id)))
+check(w.tabs.count == 1 && w.tabs[0].url == nil && w.activeTabID == w.tabs[0].id, "closing everything leaves a new tab")
+
+// Workspaces
+var s = BrowserState()
+let home = s.workspaces[0].id
+s.deleteWorkspace(home)
+check(s.workspaces.count == 1, "default window can't be deleted")
+let other = Workspace(name: "Other", color: .slate, icon: "bolt")
+s.workspaces.append(other)
+let moved = s.active.addTab(url: "https://moved.example")
+s.moveTab(moved, toWorkspace: other.id)
+check(s.workspaces[1].index(of: moved) != nil && s.active.index(of: moved) == nil, "tab moves between workspaces")
+s.closeTabs([moved], in: other.id)
+check(s.recentlyClosed.count == 1, "closed tab remembered")
+s.reopenLastClosed()
+check(s.activeWorkspaceID == other.id && s.active.activeTab?.url == "https://moved.example", "reopen goes back to its workspace")
+let copy = try JSONDecoder().decode(BrowserState.self, from: JSONEncoder().encode(s))
+check(copy == s, "saving and loading keeps everything")
+s.deleteWorkspace(other.id)
+check(s.activeWorkspaceID == home, "deleting the active workspace goes back to the default window")
+
+print(failures == 0 ? "All checks passed" : "\(failures) checks failed")
+exit(failures == 0 ? 0 : 1)
