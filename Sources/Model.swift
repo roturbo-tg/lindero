@@ -43,7 +43,9 @@ struct Workspace: Codable, Identifiable, Equatable {
     var id = UUID()
     var name: String
     var color: WorkspaceColor
-    /// An SF Symbol name.
+    /// Used instead of `color` when set, as 0xRRGGBB. Optional, like every field added after 0.1, so older saves still open.
+    var customColor: UInt32?
+    /// An SF Symbol name or one emoji.
     var icon: String
     var isPinned = true
     /// The "Default window" entry. It can't be deleted.
@@ -53,10 +55,11 @@ struct Workspace: Codable, Identifiable, Equatable {
     var groups: [TabGroup] = []
     var activeTabID: UUID
 
-    init(name: String, color: WorkspaceColor, icon: String, isPinned: Bool = true, isDefault: Bool = false) {
+    init(name: String, color: WorkspaceColor, customColor: UInt32? = nil, icon: String, isPinned: Bool = true, isDefault: Bool = false) {
         let first = BrowserTab()
         self.name = name
         self.color = color
+        self.customColor = customColor
         self.icon = icon
         self.isPinned = isPinned
         self.isDefault = isDefault
@@ -241,6 +244,7 @@ struct BrowserState: Codable, Equatable {
     var activeWorkspaceID: UUID
     var isTabListPinned = false
     var searchEngine = SearchEngine.google
+    var hidesStatusBar: Bool?
     var recentlyClosed: [ClosedTab] = []
 
     init() {
@@ -301,6 +305,20 @@ struct BrowserState: Codable, Equatable {
         guard let workspace = workspaces.first(where: { $0.id == id }), !workspace.isDefault else { return }
         workspaces.removeAll { $0.id == id }
         normalize()
+    }
+}
+
+enum Emoji {
+    /// The last emoji in some typed text, or nil if it has none.
+    static func last(in text: String) -> String? {
+        text.last(where: isEmoji).map(String.init)
+    }
+
+    static func isEmoji(_ character: Character) -> Bool {
+        let scalars = character.unicodeScalars
+        guard let first = scalars.first?.properties else { return false }
+        // Digits and a few signs count as emoji only when something after them makes them one.
+        return first.isEmojiPresentation || (first.isEmoji && scalars.count > 1)
     }
 }
 

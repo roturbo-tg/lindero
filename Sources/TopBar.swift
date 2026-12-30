@@ -87,6 +87,8 @@ struct TopBar: View {
                     Label("Search with", systemImage: "text.magnifyingglass")
                 }
                 .pickerStyle(.menu)
+                Toggle("Show status bar", systemImage: "clock", isOn: Binding(
+                    get: { store.state.hidesStatusBar != true }, set: { store.setStatusBarHidden(!$0) }))
                 Button("Clear website data", systemImage: "trash", role: .destructive) { asksToClear = true }
             }
             Text("\(AppInfo.name) \(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "")")

@@ -71,5 +71,16 @@ check(copy == s, "saving and loading keeps everything")
 s.deleteWorkspace(other.id)
 check(s.activeWorkspaceID == home, "deleting the active workspace goes back to the default window")
 
+// Emoji
+check(Emoji.last(in: "a\u{1F600}b") == "\u{1F600}", "plain emoji")
+check(Emoji.last(in: "\u{2764}\u{FE0F}") == "\u{2764}\u{FE0F}", "heart")
+check(Emoji.last(in: "\u{1F1F2}\u{1F1FD}") == "\u{1F1F2}\u{1F1FD}", "flag")
+check(Emoji.last(in: "\u{1F468}\u{200D}\u{1F4BB}") == "\u{1F468}\u{200D}\u{1F4BB}", "joined emoji stays whole")
+check(Emoji.last(in: "abc 123 #") == nil, "text and digits are not emoji")
+
+// A file saved by 0.1 must open in every later version: losing tabs on an update is the worst bug this app can have.
+let old = try JSONDecoder().decode(BrowserState.self, from: Data(contentsOf: URL(fileURLWithPath: "Tests/state.json")))
+check(old.workspaces.first?.tabs.count == 3 && old.workspaces.first?.groups.count == 1, "0.1 save opens")
+
 print(failures == 0 ? "All checks passed" : "\(failures) checks failed")
 exit(failures == 0 ? 0 : 1)

@@ -10,7 +10,6 @@ struct LinderoApp: App {
             RootView()
                 .environmentObject(store)
                 .preferredColorScheme(.dark)
-                .statusBarHidden(true)
         }
         .onChange(of: phase) {
             if phase == .active { store.followSystemAppearance() } else { store.saveEverything() }

@@ -19,9 +19,9 @@ struct RootView: View {
                 HStack(spacing: 0) {
                     if !isFull {
                         if isPinned {
-                            TabList(close: closeTabList).frame(width: 296)
+                            TabList(close: closeTabList, picked: {}).frame(width: 296)
                         } else {
-                            TabRail(open: { showsTabList = true }).frame(width: 56)
+                            TabRail(open: { slide(true) }).frame(width: 56)
                         }
                     }
                     PageArea()
@@ -31,16 +31,20 @@ struct RootView: View {
                 if showsTabList && !isPinned && !isFull {
                     Color.black.opacity(0.38)
                         .ignoresSafeArea()
-                        .onTapGesture { showsTabList = false }
+                        .onTapGesture { slide(false) }
                         .accessibilityLabel("Close tab list")
                         .accessibilityAddTraits(.isButton)
-                    TabList(close: closeTabList)
+                        .transition(.opacity)
+                        .zIndex(1)
+                    TabList(close: closeTabList, picked: { slide(false) })
                         .frame(width: 296)
                         .background(theme.side.ignoresSafeArea(.container, edges: [.bottom, .leading]))
                         .shadow(color: .black.opacity(0.35), radius: 17, x: 10)
                         .transition(.move(edge: .leading))
+                        // Without its own level, a view on its way out drops behind the page.
+                        .zIndex(2)
                 }
-                if isFull { handle }
+                if isFull { handle.zIndex(3) }
             }
         }
         .overlay(alignment: .topLeading) {
@@ -59,18 +63,23 @@ struct RootView: View {
         .background { shortcuts }
         // Web pages move themselves out of the keyboard's way.
         .ignoresSafeArea(.keyboard)
-        .animation(.easeOut(duration: 0.18), value: showsTabList)
         .animation(.easeOut(duration: 0.18), value: store.notice)
-        .onChange(of: store.activeTabID) { showsTabList = false }
+        // Once pinned, the floating copy is done. Otherwise both would animate at once on closing.
+        .onChange(of: isPinned) { if isPinned { showsTabList = false } }
+        .statusBarHidden(isFull || store.state.hidesStatusBar == true)
         .task { store.start() }
         .sheet(item: $store.editor) { editor in
             EditorSheet(editor: editor).environmentObject(store)
         }
     }
 
+    private func slide(_ isOpen: Bool) {
+        withAnimation(.easeOut(duration: 0.18)) { showsTabList = isOpen }
+    }
+
+    /// The floating list slides away. The pinned one switches at once, because web pages stutter when their width is animated.
     private func closeTabList() {
-        showsTabList = false
-        store.setTabListPinned(false)
+        if isPinned { store.setTabListPinned(false) } else { slide(false) }
     }
 
     /// Brings everything back after "hide everything but the page".

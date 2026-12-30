@@ -1,6 +1,13 @@
 import SwiftUI
 
 extension Color {
+    var hex: UInt32 {
+        var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0
+        UIColor(self).getRed(&red, green: &green, blue: &blue, alpha: nil)
+        func byte(_ part: CGFloat) -> UInt32 { UInt32((min(max(part, 0), 1) * 255).rounded()) }
+        return byte(red) << 16 | byte(green) << 8 | byte(blue)
+    }
+
     init(hex: UInt32) {
         self.init(.sRGB, red: Double(hex >> 16 & 0xff) / 255, green: Double(hex >> 8 & 0xff) / 255, blue: Double(hex & 0xff) / 255)
     }
@@ -12,32 +19,46 @@ struct Theme {
     /// Dark ink for use on top of the bright tint and group colours.
     static let ink = Color(hex: 0x14181f)
 
-    init(_ color: WorkspaceColor) {
-        text = Color(hex: 0xf1f4f6)
-        muted = Color(hex: 0xb4bdc6)
+    init(_ workspace: Workspace) { self.init(workspace.color, custom: workspace.customColor) }
+
+    init(_ color: WorkspaceColor, custom: UInt32? = nil) {
+        if let custom {
+            // Only the hue and strength are taken, so white text stays readable on any choice.
+            var hue: CGFloat = 0, saturation: CGFloat = 0
+            UIColor(Color(hex: custom)).getHue(&hue, saturation: &saturation, brightness: nil, alpha: nil)
+            self.init(hue: hue, strength: min(1, saturation / 0.6))
+            return
+        }
         switch color {
         case .green:
-            bar = Color(hex: 0x2a3527); field = Color(hex: 0x3a4736); side = Color(hex: 0x263123)
-            menu = Color(hex: 0x1b241a); selected = Color(hex: 0x2b6122); line = Color(hex: 0x46543f); tint = Color(hex: 0xffc56b)
-            return
+            self.init(bar: 0x2a3527, field: 0x3a4736, side: 0x263123, menu: 0x1b241a, selected: 0x2b6122, line: 0x46543f, tint: 0xffc56b)
         case .slate:
-            bar = Color(hex: 0x2b3243); field = Color(hex: 0x3a4257); side = Color(hex: 0x272e3e)
-            menu = Color(hex: 0x151b29); selected = Color(hex: 0x20508f); line = Color(hex: 0x465069); tint = Color(hex: 0xb795fc)
-            return
-        default:
-            break
+            self.init(bar: 0x2b3243, field: 0x3a4257, side: 0x272e3e, menu: 0x151b29, selected: 0x20508f, line: 0x465069, tint: 0xb795fc)
+        case .graphite: self.init(hue: 0.6, strength: 0.2)
+        case .teal: self.init(hue: 0.49, strength: 1)
+        case .blue: self.init(hue: 0.58, strength: 1)
+        case .purple: self.init(hue: 0.74, strength: 1)
+        case .pink: self.init(hue: 0.89, strength: 1)
+        case .red: self.init(hue: 0, strength: 1)
+        case .orange: self.init(hue: 0.07, strength: 1)
         }
-        let hue: Double
-        var strength = 1.0
-        switch color {
-        case .teal: hue = 0.49
-        case .blue: hue = 0.58
-        case .purple: hue = 0.74
-        case .pink: hue = 0.89
-        case .red: hue = 0.0
-        case .orange: hue = 0.07
-        default: hue = 0.6; strength = 0.2
-        }
+    }
+
+    private init(bar: UInt32, field: UInt32, side: UInt32, menu: UInt32, selected: UInt32, line: UInt32, tint: UInt32) {
+        text = Color(hex: 0xf1f4f6)
+        muted = Color(hex: 0xb4bdc6)
+        self.bar = Color(hex: bar)
+        self.field = Color(hex: field)
+        self.side = Color(hex: side)
+        self.menu = Color(hex: menu)
+        self.selected = Color(hex: selected)
+        self.line = Color(hex: line)
+        self.tint = Color(hex: tint)
+    }
+
+    private init(hue: Double, strength: Double) {
+        text = Color(hex: 0xf1f4f6)
+        muted = Color(hex: 0xb4bdc6)
         func shade(_ saturation: Double, _ brightness: Double) -> Color {
             Color(hue: hue, saturation: saturation * strength, brightness: brightness)
         }
@@ -45,7 +66,7 @@ struct Theme {
         field = shade(0.32, 0.32)
         side = shade(0.36, 0.22)
         menu = shade(0.44, 0.15)
-        selected = strength < 1 ? Color(hex: 0x4a5058) : shade(0.68, 0.46)
+        selected = strength < 0.25 ? Color(hex: 0x4a5058) : shade(0.68, 0.46)
         line = shade(0.30, 0.38)
         tint = shade(0.42, 0.95)
     }
@@ -99,12 +120,16 @@ struct WorkspaceBadge: View {
 
     var body: some View {
         RoundedRectangle(cornerRadius: size * 0.3, style: .continuous)
-            .fill(Theme(workspace.color).tint)
+            .fill(Theme(workspace).tint)
             .frame(width: size, height: size)
             .overlay {
-                Image(systemName: workspace.icon)
-                    .font(.system(size: size * 0.5, weight: .bold))
-                    .foregroundStyle(Theme.ink)
+                if Emoji.last(in: workspace.icon) != nil {
+                    Text(workspace.icon).font(.system(size: size * 0.62)).fixedSize()
+                } else {
+                    Image(systemName: workspace.icon)
+                        .font(.system(size: size * 0.5, weight: .bold))
+                        .foregroundStyle(Theme.ink)
+                }
             }
     }
 }

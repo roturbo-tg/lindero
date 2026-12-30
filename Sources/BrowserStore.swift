@@ -58,7 +58,7 @@ final class BrowserStore: ObservableObject {
     var workspace: Workspace { state.active }
     var activeTabID: UUID { state.active.activeTabID }
     var activePage: WebTab? { loaded[activeTabID] }
-    var theme: Theme { Theme(state.active.color) }
+    var theme: Theme { Theme(state.active) }
 
     // MARK: Saving
 
@@ -236,8 +236,7 @@ final class BrowserStore: ObservableObject {
         showActiveTab()
     }
 
-    func addWorkspace(name: String, color: WorkspaceColor, icon: String, isPinned: Bool) {
-        let new = Workspace(name: name, color: color, icon: icon, isPinned: isPinned)
+    func addWorkspace(_ new: Workspace) {
         state.workspaces.append(new)
         selectWorkspace(new.id)
     }
@@ -256,6 +255,7 @@ final class BrowserStore: ObservableObject {
     // MARK: Settings
 
     func setTabListPinned(_ pinned: Bool) { state.isTabListPinned = pinned }
+    func setStatusBarHidden(_ hidden: Bool) { state.hidesStatusBar = hidden }
     func setSearchEngine(_ engine: SearchEngine) { state.searchEngine = engine }
 
     func clearWebsiteData() {

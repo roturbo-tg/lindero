@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// The list under the workspaces button.
 struct WorkspaceMenu: View {
@@ -99,7 +100,7 @@ private struct GroupEditor: View {
         NavigationStack {
             Form {
                 TextField("Name", text: $name).font(.title3)
-                Swatches(options: GroupColor.allCases, selection: $color, color: \.color, label: \.label)
+                Swatches(options: GroupColor.allCases, selected: color, color: \.color, label: \.label) { color = $0 }
                 Section {
                     Button("Ungroup") { store.ungroup(group.id); dismiss() }
                     Button("Close group", role: .destructive) { store.closeGroup(group.id); dismiss() }
@@ -128,6 +129,7 @@ private struct WorkspaceEditor: View {
     let workspace: Workspace?
     @State private var name: String
     @State private var color: WorkspaceColor
+    @State private var customColor: UInt32?
     @State private var icon: String
     @State private var isPinned: Bool
     @State private var asksToDelete = false
@@ -140,6 +142,7 @@ private struct WorkspaceEditor: View {
         self.workspace = workspace
         _name = State(initialValue: workspace?.name ?? "")
         _color = State(initialValue: workspace?.color ?? .green)
+        _customColor = State(initialValue: workspace?.customColor)
         _icon = State(initialValue: workspace?.icon ?? Self.icons[0])
         _isPinned = State(initialValue: workspace?.isPinned ?? true)
     }
@@ -148,18 +151,36 @@ private struct WorkspaceEditor: View {
         NavigationStack {
             Form {
                 TextField("Name", text: $name).font(.title3)
-                Swatches(options: WorkspaceColor.allCases, selection: $color, color: { Theme($0).selected }, label: \.label)
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 48))], spacing: 6) {
-                    ForEach(Self.icons, id: \.self) { name in
-                        Button { icon = name } label: {
-                            Image(systemName: name).font(.system(size: 20))
-                                .frame(width: 46, height: 46)
-                                .background(icon == name ? Theme(color).selected : .clear, in: RoundedRectangle(cornerRadius: 10))
-                                .contentShape(Rectangle())
+                Section("Colour") {
+                    Swatches(options: WorkspaceColor.allCases, selected: customColor == nil ? color : nil,
+                             color: { Theme($0).selected }, label: \.label) {
+                        color = $0
+                        customColor = nil
+                    }
+                    ColorPicker("Custom colour", selection: Binding(
+                        get: { customColor.map { Color(hex: $0) } ?? theme.selected }, set: { customColor = $0.hex }),
+                                supportsOpacity: false)
+                    preview
+                }
+                Section("Icon") {
+                    HStack {
+                        Text("Any emoji")
+                        Spacer()
+                        EmojiField(icon: $icon).frame(width: 64, height: 44)
+                            .background(isEmoji ? theme.selected : Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10))
+                    }
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 48))], spacing: 6) {
+                        ForEach(Self.icons, id: \.self) { name in
+                            Button { icon = name } label: {
+                                Image(systemName: name).font(.system(size: 20))
+                                    .frame(width: 46, height: 46)
+                                    .background(icon == name ? theme.selected : .clear, in: RoundedRectangle(cornerRadius: 10))
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(name)
+                            .accessibilityAddTraits(icon == name ? .isSelected : [])
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(name)
-                        .accessibilityAddTraits(icon == name ? .isSelected : [])
                     }
                 }
                 Toggle("Show in the top bar", isOn: $isPinned)
@@ -181,17 +202,36 @@ private struct WorkspaceEditor: View {
         }
     }
 
+    private var theme: Theme { Theme(color, custom: customColor) }
+    private var isEmoji: Bool { Emoji.last(in: icon) != nil }
+
+    /// How the top bar will look.
+    private var preview: some View {
+        HStack(spacing: 10) {
+            WorkspaceBadge(workspace: Workspace(name: name, color: color, customColor: customColor, icon: icon))
+            Text(name.isEmpty ? "Preview" : name).lineLimit(1)
+                .padding(.horizontal, 16)
+                .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+                .background(theme.field, in: Capsule())
+        }
+        .foregroundStyle(theme.text)
+        .padding(10)
+        .background(theme.bar, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
     private func save() {
         let trimmed = name.trimmingCharacters(in: .whitespaces)
         if let workspace {
             store.updateWorkspace(workspace.id) {
                 $0.name = trimmed.isEmpty ? workspace.name : trimmed
                 $0.color = color
+                $0.customColor = customColor
                 $0.icon = icon
                 $0.isPinned = isPinned
             }
         } else {
-            store.addWorkspace(name: trimmed.isEmpty ? "New workspace" : trimmed, color: color, icon: icon, isPinned: isPinned)
+            store.addWorkspace(Workspace(name: trimmed.isEmpty ? "New workspace" : trimmed, color: color,
+                                         customColor: customColor, icon: icon, isPinned: isPinned))
         }
         dismiss()
     }
@@ -199,23 +239,70 @@ private struct WorkspaceEditor: View {
 
 private struct Swatches<Option: Hashable>: View {
     let options: [Option]
-    @Binding var selection: Option
+    /// nil when none of them is in use.
+    let selected: Option?
     let color: (Option) -> Color
     let label: (Option) -> String
+    let pick: (Option) -> Void
 
     var body: some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 48))], spacing: 6) {
             ForEach(options, id: \.self) { option in
-                Button { selection = option } label: {
+                Button { pick(option) } label: {
                     Circle().fill(color(option)).frame(width: 34, height: 34)
-                        .overlay { if option == selection { Circle().strokeBorder(.white, lineWidth: 3) } }
+                        .overlay { if option == selected { Circle().strokeBorder(.white, lineWidth: 3) } }
                         .frame(width: 46, height: 46)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(label(option))
-                .accessibilityAddTraits(option == selection ? .isSelected : [])
+                .accessibilityAddTraits(option == selected ? .isSelected : [])
             }
         }
+    }
+}
+
+/// Opens the emoji keyboard and keeps the last emoji typed.
+private struct EmojiField: UIViewRepresentable {
+    @Binding var icon: String
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> UITextField {
+        let field = EmojiTextField()
+        field.delegate = context.coordinator
+        field.font = .systemFont(ofSize: 26)
+        field.textAlignment = .center
+        field.tintColor = .clear
+        field.attributedPlaceholder = NSAttributedString(string: "\u{1F642}", attributes: [.foregroundColor: UIColor.white.withAlphaComponent(0.4)])
+        field.accessibilityLabel = "Emoji icon"
+        return field
+    }
+
+    func updateUIView(_ field: UITextField, context: Context) {
+        context.coordinator.parent = self
+        field.text = Emoji.last(in: icon) ?? ""
+    }
+
+    final class Coordinator: NSObject, UITextFieldDelegate {
+        var parent: EmojiField
+        init(_ parent: EmojiField) { self.parent = parent }
+
+        func textField(_ field: UITextField, shouldChangeCharactersIn range: NSRange, replacementString text: String) -> Bool {
+            if let emoji = Emoji.last(in: text) {
+                parent.icon = emoji
+                field.text = emoji
+                field.resignFirstResponder()
+            }
+            return false
+        }
+    }
+}
+
+private final class EmojiTextField: UITextField {
+    // A context of its own makes the keyboard use the mode below instead of the last one used.
+    override var textInputContextIdentifier: String? { "emoji" }
+    override var textInputMode: UITextInputMode? {
+        UITextInputMode.activeInputModes.first { $0.primaryLanguage == "emoji" } ?? super.textInputMode
     }
 }

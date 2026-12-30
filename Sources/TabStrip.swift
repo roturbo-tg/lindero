@@ -48,6 +48,8 @@ struct TabRail: View {
 struct TabList: View {
     @EnvironmentObject private var store: BrowserStore
     let close: () -> Void
+    /// A tab was chosen, so a floating list can go away.
+    let picked: () -> Void
 
     var body: some View {
         let theme = store.theme
@@ -65,12 +67,12 @@ struct TabList: View {
                 ForEach(store.workspace.sections) { section in
                     switch section {
                     case .tab(let tab):
-                        ListTab(tab: tab)
+                        ListTab(tab: tab, picked: picked)
                     case .group(let group, let tabs):
                         header(group)
                         if group.isOpen {
                             GroupLine(color: group.color.color) {
-                                ForEach(tabs) { ListTab(tab: $0) }
+                                ForEach(tabs) { ListTab(tab: $0, picked: picked) }
                             }
                         }
                     }
@@ -78,7 +80,7 @@ struct TabList: View {
             }
             .padding(.horizontal, 8)
             Divider().overlay(theme.line)
-            Button { store.newTab() } label: {
+            Button { store.newTab(); picked() } label: {
                 Label("New tab", systemImage: "plus")
                     .padding(.horizontal, 18)
                     .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
@@ -104,7 +106,10 @@ struct TabList: View {
             }
             .buttonStyle(.plain)
             .accessibilityHint(group.isOpen ? "Closes the group" : "Opens the group")
-            IconButton(symbol: "plus", label: "New tab in \(group.name)", size: 16, width: 40) { store.newTab(inGroup: group.id) }
+            IconButton(symbol: "plus", label: "New tab in \(group.name)", size: 16, width: 40) {
+                store.newTab(inGroup: group.id)
+                picked()
+            }
             IconButton(symbol: "pencil", label: "Edit \(group.name)", size: 16, width: 40) { store.editGroup(group.id) }
         }
         .frame(height: 46)
@@ -171,11 +176,12 @@ private struct RailTab: View {
 private struct ListTab: View {
     @EnvironmentObject private var store: BrowserStore
     let tab: BrowserTab
+    let picked: () -> Void
 
     var body: some View {
         let isOn = tab.id == store.activeTabID
         HStack(spacing: 0) {
-            Button { store.select(tab.id) } label: {
+            Button { store.select(tab.id); picked() } label: {
                 HStack(spacing: 12) {
                     TabIcon(tab: tab)
                     Text(tab.title).font(.system(size: 16)).lineLimit(1)
