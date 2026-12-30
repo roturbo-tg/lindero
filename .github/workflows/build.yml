@@ -34,12 +34,20 @@ jobs:
           if-no-files-found: error
   launch:
     # Starts the app on a simulated iPad, to catch a crash at launch before anyone installs it.
-    runs-on: macos-latest
-    timeout-minutes: 30
+    # The Intel Macs are the ones that are rarely short.
+    runs-on: macos-15-intel
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - run: ./build.sh sim
       - run: Tests/launch.sh
+      - name: Small copies of the screenshots, for reading in the log
+        if: always()
+        run: |
+          for shot in build/shots/*.png; do
+            sips -s format jpeg -s formatOptions 55 -Z 1100 "$shot" --out small.jpg > /dev/null
+            echo "SHOT $(basename "$shot") $(base64 -i small.jpg | tr -d '\n')"
+          done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
