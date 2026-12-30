@@ -47,6 +47,11 @@ final class BrowserStore: ObservableObject {
         NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)
             .sink { [weak self] _ in self?.unloadOldPages(keeping: 1) }
             .store(in: &watchers)
+    }
+
+    /// Opens the first page once the interface is on screen, so a slow web engine never holds up the launch.
+    func start() {
+        guard loaded.isEmpty else { return }
         showActiveTab()
     }
 

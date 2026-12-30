@@ -22,11 +22,21 @@ xcrun simctl terminate "$device" $id
 folder="$(xcrun simctl get_app_container "$device" $id data)/Library/Application Support/Browser"
 mkdir -p "$folder"
 cp Tests/state.json "$folder/state.json"
+started=$SECONDS
 xcrun simctl launch "$device" $id
-sleep 25
+sleep 5
+xcrun simctl io "$device" screenshot build/shots/2-after-5-seconds.png
+loaded() { local saved; saved=$(cat "$folder/state.json"); [[ $saved == *'"title":"Example Domain"'* ]]; }
+until loaded || (( SECONDS - started > 120 )); do sleep 2; done
+xcrun simctl io "$device" screenshot build/shots/3-saved-tabs.png
+if ! loaded; then
+    echo "The page's title was not saved after 2 minutes. What the app was doing:"
+    sample Lindero 3 -mayDie 2>&1 | head -n 120 || true
+    exit 1
+fi
+echo "Page loaded and its title saved after $((SECONDS - started)) seconds"
 alive || { echo "Closed by itself with saved tabs"; exit 1; }
-xcrun simctl io "$device" screenshot build/shots/2-saved-tabs.png
-cat "$folder/state.json"; echo
-if ls "$folder" | grep -q unreadable; then echo "Saved tabs could not be read"; exit 1; fi
-grep -q '"title":"Example Domain"' "$folder/state.json" || { echo "The page's title was not saved"; exit 1; }
+for file in "$folder"/state-unreadable-*; do
+    [ ! -e "$file" ] || { echo "Saved tabs could not be read"; exit 1; }
+done
 echo "Launch checks passed"

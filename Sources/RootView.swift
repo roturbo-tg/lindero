@@ -62,6 +62,7 @@ struct RootView: View {
         .animation(.easeOut(duration: 0.18), value: showsTabList)
         .animation(.easeOut(duration: 0.18), value: store.notice)
         .onChange(of: store.activeTabID) { showsTabList = false }
+        .task { store.start() }
         .sheet(item: $store.editor) { editor in
             EditorSheet(editor: editor).environmentObject(store)
         }
