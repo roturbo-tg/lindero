@@ -7,6 +7,8 @@ import WebKit
 final class WebTab: NSObject, ObservableObject {
     let id: UUID
     let webView: WKWebView
+    /// It was made with an extension's settings, so it can show that extension's pages.
+    let isExtensionPage: Bool
     private weak var store: BrowserStore?
 
     @Published private(set) var url: URL?
@@ -26,6 +28,7 @@ final class WebTab: NSObject, ObservableObject {
     static func makeConfiguration() -> WKWebViewConfiguration {
         let configuration = WKWebViewConfiguration()
         configuration.allowsInlineMediaPlayback = true
+        configuration.webExtensionController = Extensions.shared.controller
         configuration.allowsPictureInPictureMediaPlayback = true
         configuration.preferences.isElementFullscreenEnabled = true
         configuration.defaultWebpagePreferences.preferredContentMode = .desktop
@@ -34,9 +37,10 @@ final class WebTab: NSObject, ObservableObject {
         return configuration
     }
 
-    init(id: UUID, store: BrowserStore, configuration: WKWebViewConfiguration? = nil) {
+    init(id: UUID, store: BrowserStore, configuration: WKWebViewConfiguration? = nil, isExtensionPage: Bool = false) {
         self.id = id
         self.store = store
+        self.isExtensionPage = isExtensionPage
         webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 1000, height: 700), configuration: configuration ?? Self.makeConfiguration())
         super.init()
         webView.navigationDelegate = self
@@ -63,14 +67,20 @@ final class WebTab: NSObject, ObservableObject {
             guard let self, let value else { return }
             url = value
             store?.pageChanged(id, url: value, title: nil)
+            Extensions.shared.pageChanged(id, .URL)
             // Sites that change the address without loading a page.
             if !webView.isLoading { store?.visited(value, title: webView.title ?? "") }
         }.store(in: &watchers)
         webView.publisher(for: \.title).sink { [weak self] value in
             guard let self, let value, !value.isEmpty else { return }
             store?.pageChanged(id, url: nil, title: value)
+            Extensions.shared.pageChanged(id, .title)
         }.store(in: &watchers)
-        webView.publisher(for: \.isLoading).sink { [weak self] in self?.isLoading = $0 }.store(in: &watchers)
+        webView.publisher(for: \.isLoading).sink { [weak self] value in
+            guard let self else { return }
+            isLoading = value
+            Extensions.shared.pageChanged(id, .loading)
+        }.store(in: &watchers)
         webView.publisher(for: \.estimatedProgress).sink { [weak self] in self?.progress = $0 }.store(in: &watchers)
         webView.publisher(for: \.canGoBack).sink { [weak self] in self?.canGoBack = $0 }.store(in: &watchers)
         webView.publisher(for: \.canGoForward).sink { [weak self] in self?.canGoForward = $0 }.store(in: &watchers)
@@ -162,21 +172,29 @@ final class WebTab: NSObject, ObservableObject {
 // MARK: - Navigation
 
 extension WebTab: WKNavigationDelegate {
+    /// Allowed, and opened in this browser. With a plain "allow", iPadOS hands links to apps that claim them, such as Google's.
+    /// WebKit has this as "allow without trying app link", and other browsers use it the same way.
+    private static let allowHere = WKNavigationActionPolicy(rawValue: WKNavigationActionPolicy.allow.rawValue + 2) ?? .allow
+
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  preferences: WKWebpagePreferences) async -> (WKNavigationActionPolicy, WKWebpagePreferences) {
         preferences.preferredContentMode = usesMobileSite ? .mobile : .desktop
         guard let target = action.request.url, let scheme = target.scheme?.lowercased() else { return (.cancel, preferences) }
-        guard ["http", "https", "about", "blob", "data", "javascript"].contains(scheme) else {
+        guard ["http", "https", "about", "blob", "data", "javascript", "webkit-extension"].contains(scheme) else {
             // mailto:, tel:, app links. Only when tapped, so a page can't open other apps by itself.
             if action.navigationType == .linkActivated { _ = await UIApplication.shared.open(target) }
             return (.cancel, preferences)
         }
         if action.shouldPerformDownload { return (.download, preferences) }
-        if action.targetFrame?.isMainFrame == true {
-            failure = nil
-            lastRequest = target
+        guard action.targetFrame?.isMainFrame == true else { return (.allow, preferences) }
+        if scheme != "about", isExtensionPage != (Extensions.shared.configuration(for: target) != nil) {
+            // A link from an extension's page to the web, or the other way around.
+            Task { store?.navigate(id, to: target) }
+            return (.cancel, preferences)
         }
-        return (.allow, preferences)
+        failure = nil
+        lastRequest = target
+        return (Self.allowHere, preferences)
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse) async -> WKNavigationResponsePolicy {
@@ -213,7 +231,7 @@ extension WebTab: WKNavigationDelegate {
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        if store?.activeTabID == id {
+        if store?.isVisible(id) == true {
             webView.reload()
         } else {
             store?.unload(id)
@@ -249,7 +267,7 @@ extension WebTab: WKNavigationDelegate {
         }
     }
 
-    private var isActive: Bool { store?.activeTabID == id }
+    private var isActive: Bool { store?.isVisible(id) == true }
 }
 
 // MARK: - Pop-ups, dialogs and long-press menus

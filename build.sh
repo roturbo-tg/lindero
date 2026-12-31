@@ -6,9 +6,9 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 if [ "${1:-}" = sim ]; then
-    sdk=iphonesimulator; target="$(uname -m)-apple-ios17.0-simulator"; app=build/sim/Lindero.app
+    sdk=iphonesimulator; target="$(uname -m)-apple-ios18.4-simulator"; app=build/sim/Lindero.app
 else
-    sdk=iphoneos; target=arm64-apple-ios17.0; app=build/ipa/Payload/Lindero.app
+    sdk=iphoneos; target=arm64-apple-ios18.4; app=build/ipa/Payload/Lindero.app
 fi
 rm -rf "$app" && mkdir -p "$app"
 log=build/compile-$sdk.log

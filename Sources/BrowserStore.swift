@@ -26,13 +26,17 @@ enum Editor: Identifiable {
 }
 
 /// The list open under the top bar's buttons.
-enum Panel { case favorites, history, downloads }
+enum Panel { case extensions, favorites, history, downloads }
 
 /// The one object the interface talks to: saved state plus the pages that are loaded right now.
 @MainActor
 final class BrowserStore: ObservableObject {
     @Published private(set) var state: BrowserState {
-        didSet { if state != oldValue { scheduleSave() } }
+        didSet {
+            guard state != oldValue else { return }
+            scheduleSave()
+            Extensions.shared.tabsChanged()
+        }
     }
     @Published private(set) var loaded: [UUID: WebTab] = [:]
     @Published private(set) var notice: Notice?
@@ -47,6 +51,7 @@ final class BrowserStore: ObservableObject {
     /// Most recently shown last. The oldest pages are put away past this many.
     private var recent: [UUID] = []
     private let maxLoaded = 10
+    private var hasStarted = false
     private var saveTask: Task<Void, Never>?
     private var historyTask: Task<Void, Never>?
     private var watchers = Set<AnyCancellable>()
@@ -62,8 +67,20 @@ final class BrowserStore: ObservableObject {
 
     /// Opens the first page once the interface is on screen, so a slow web engine never holds up the launch.
     func start() {
-        guard loaded.isEmpty else { return }
-        showActiveTab()
+        guard loaded.isEmpty, !hasStarted else { return }
+        hasStarted = true
+        Extensions.shared.store = self
+        Task {
+            // Ad blocking has to be in place before the first page. If an extension is slow, the page doesn't wait for it.
+            let loading = Task { await Extensions.shared.loadAll() }
+            let limit = Task {
+                try? await Task.sleep(for: .seconds(3))
+                if loaded.isEmpty { showActiveTab() }
+            }
+            await loading.value
+            limit.cancel()
+            if loaded.isEmpty { showActiveTab() }
+        }
     }
 
     var workspace: Workspace { state.active }
@@ -96,21 +113,59 @@ final class BrowserStore: ObservableObject {
     func followSystemAppearance() { loaded.values.forEach { $0.followSystemAppearance() } }
 
     private func showActiveTab() {
-        let id = activeTabID
-        if loaded[id] == nil, let text = state.active.activeTab?.url, let url = URL(string: text) {
-            let page = WebTab(id: id, store: self)
-            loaded[id] = page
-            page.restore(session: Storage.loadSession(id), url: url)
+        for id in state.active.visibleTabIDs {
+            if loaded[id] == nil, let text = state.active.tabs.first(where: { $0.id == id })?.url, let url = URL(string: text) {
+                let page = makePage(id, for: url)
+                page.restore(session: Storage.loadSession(id), url: url)
+            }
+            recent.removeAll { $0 == id }
+            if loaded[id] != nil { recent.append(id) }
         }
-        recent.removeAll { $0 == id }
-        if loaded[id] != nil { recent.append(id) }
         unloadOldPages(keeping: maxLoaded)
+    }
+
+    private func makePage(_ id: UUID, for url: URL) -> WebTab {
+        let special = Extensions.shared.configuration(for: url)
+        let page = WebTab(id: id, store: self, configuration: special, isExtensionPage: special != nil)
+        loaded[id] = page
+        return page
+    }
+
+    /// Both halves of a split count.
+    func isVisible(_ id: UUID) -> Bool { state.active.visibleTabIDs.contains(id) }
+
+    /// Loads an address in a tab. Web pages and extension pages need different settings, so going from one to the other makes a new page.
+    func navigate(_ id: UUID, to url: URL) {
+        if let old = loaded[id], old.isExtensionPage != (Extensions.shared.configuration(for: url) != nil) {
+            loaded[id] = nil
+            recent.removeAll { $0 == id }
+            old.close()
+        }
+        let page = loaded[id] ?? makePage(id, for: url)
+        if !recent.contains(id) { recent.append(id) }
+        state.updateTab(id) { $0.url = url.absoluteString }
+        page.load(url)
+    }
+
+    @discardableResult
+    func openFromExtension(_ url: URL?, inWorkspace target: UUID?, activate: Bool) -> UUID {
+        let w = state.workspaces.firstIndex { $0.id == target } ?? state.activeIndex
+        let id = state.workspaces[w].addTab(url: url?.absoluteString, activate: activate)
+        if activate { showActiveTab() }
+        return id
+    }
+
+    /// Shows a tab, whichever workspace it's in.
+    func reveal(_ id: UUID) {
+        guard let owner = state.workspaces.first(where: { $0.index(of: id) != nil }) else { return }
+        state.activeWorkspaceID = owner.id
+        select(id)
     }
 
     private func unloadOldPages(keeping limit: Int) {
         let extra = recent.count - limit
         guard extra > 0 else { return }
-        for id in recent.prefix(extra) where id != activeTabID { unload(id) }
+        for id in recent.prefix(extra) where !isVisible(id) { unload(id) }
     }
 
     func unload(_ id: UUID) {
@@ -188,6 +243,8 @@ final class BrowserStore: ObservableObject {
     func perform(_ item: BarItem) {
         func toggle(_ new: Panel) { panel = panel == new ? nil : new }
         switch item {
+        case .extensions: toggle(.extensions)
+        case .split: toggleSplit()
         case .favorites: toggle(.favorites)
         case .history: toggle(.history)
         case .downloads: toggle(.downloads)
@@ -208,11 +265,7 @@ final class BrowserStore: ObservableObject {
     /// From the address bar.
     func go(_ text: String) {
         guard let url = AddressParser.url(for: text, engine: state.searchEngine) else { return }
-        let id = activeTabID
-        let page = loaded[id] ?? WebTab(id: id, store: self)
-        loaded[id] = page
-        state.updateTab(id) { $0.url = url.absoluteString }
-        page.load(url)
+        navigate(activeTabID, to: url)
         showActiveTab()
     }
 
@@ -247,6 +300,28 @@ final class BrowserStore: ObservableObject {
         showActiveTab()
         focusAddress += 1
     }
+
+    // MARK: Split screen
+
+    /// Ends the split on screen, or puts a new tab beside the current one.
+    func toggleSplit() {
+        if state.active.visibleTabIDs.count > 1 {
+            state.active.split = nil
+        } else {
+            let left = activeTabID
+            let right = state.active.addTab(url: nil, after: left, activate: true)
+            state.active.openSplit(left, right)
+            focusAddress += 1
+        }
+        showActiveTab()
+    }
+
+    func splitWith(_ id: UUID) {
+        state.active.openSplit(activeTabID, id)
+        showActiveTab()
+    }
+
+    func setSplitShare(_ share: Double) { state.active.splitShare = min(max(share, 0.2), 0.8) }
 
     func duplicate(_ id: UUID) {
         guard let tab = state.active.tabs.first(where: { $0.id == id }) else { return }
@@ -355,6 +430,15 @@ final class BrowserStore: ObservableObject {
         state = backup
         showActiveTab()
         show(Notice(text: "Workspaces restored"))
+    }
+
+    /// Adds what the Edge extension saved.
+    func add(_ export: EdgeExport) {
+        Storage.keepCopyBeforeRestore(state)
+        let added = state.add(export)
+        discardPages()
+        showActiveTab()
+        show(Notice(text: added.tabs == 0 ? "There were no web pages in that file" : "Added \(added.tabs) tabs in \(added.workspaces) workspaces"))
     }
 
     func clearWebsiteData() {

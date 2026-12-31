@@ -19,7 +19,7 @@ newest = {
     "localizedDescription": open(notes).read().strip(),
     "downloadURL": f"https://github.com/{repo}/releases/download/v{version}/Lindero.ipa",
     "size": os.path.getsize(ipa),
-    "minOSVersion": "17.0",
+    "minOSVersion": "18.4",
 }
 about = "Desktop-style iPad browser with vertical tabs, tab groups and workspaces."
 source = {
@@ -34,7 +34,7 @@ source = {
         "bundleIdentifier": "app.lindero.browser",
         "developerName": repo.split("/")[0],
         "subtitle": about,
-        "localizedDescription": about + "\n\nNeeds iPadOS 17 or later.",
+        "localizedDescription": about + "\n\nNeeds iPadOS 18.4 or later.",
         "iconURL": icon,
         "tintColor": "#FFC56B",
         "versions": [newest] + [v for v in previous if v["version"] != version],

@@ -54,6 +54,23 @@ struct Workspace: Codable, Identifiable, Equatable {
     var tabs: [BrowserTab]
     var groups: [TabGroup] = []
     var activeTabID: UUID
+    /// Two tabs shown side by side whenever one of them is the active one.
+    var split: [UUID]?
+    /// How much of the screen the first of them gets.
+    var splitShare: Double?
+
+    /// The tabs on screen: one, or the two halves of a split.
+    var visibleTabIDs: [UUID] {
+        if let split, split.contains(activeTabID) { return split }
+        return [activeTabID]
+    }
+
+    mutating func openSplit(_ first: UUID, _ second: UUID) {
+        guard first != second, index(of: first) != nil, index(of: second) != nil else { return }
+        split = [first, second]
+        splitShare = nil
+        activeTabID = second
+    }
 
     init(name: String, color: WorkspaceColor, customColor: UInt32? = nil, icon: String, isPinned: Bool = true, isDefault: Bool = false) {
         let first = BrowserTab()
@@ -102,6 +119,7 @@ struct Workspace: Codable, Identifiable, Equatable {
         groups.removeAll { !used.contains($0.id) }
         if tabs.isEmpty { tabs = [BrowserTab()] }
         if index(of: activeTabID) == nil { activeTabID = tabs[0].id }
+        if let pair = split, pair.count != 2 || pair[0] == pair[1] || pair.contains(where: { index(of: $0) == nil }) { split = nil }
     }
 
     // MARK: Tabs
@@ -240,13 +258,15 @@ struct Favorite: Codable, Identifiable, Equatable {
 
 /// Buttons that can be shown in the top bar. All of them are in the menu too.
 enum BarItem: String, CaseIterable, Identifiable {
-    case favorites, history, downloads, share, find, newTab, reopenTab, zoomIn, zoomOut, mobileSite, print, pageOnly
+    case extensions, favorites, history, downloads, split, share, find, newTab, reopenTab, zoomIn, zoomOut, mobileSite, print, pageOnly
 
-    static let standard: [BarItem] = [.favorites, .history, .downloads, .pageOnly]
+    static let standard: [BarItem] = [.extensions, .favorites, .history, .downloads, .split, .pageOnly]
     var id: String { rawValue }
 
     var title: String {
         switch self {
+        case .extensions: return "Extensions"
+        case .split: return "Split screen"
         case .favorites: return "Favorites"
         case .history: return "History"
         case .downloads: return "Downloads"
@@ -264,6 +284,8 @@ enum BarItem: String, CaseIterable, Identifiable {
 
     var symbol: String {
         switch self {
+        case .extensions: return "puzzlepiece.extension"
+        case .split: return "rectangle.split.2x1"
         case .favorites: return "star.square.on.square"
         case .history: return "clock.arrow.circlepath"
         case .downloads: return "arrow.down.to.line"
@@ -428,6 +450,100 @@ struct BrowserState: Codable, Equatable {
     }
 }
 
+/// What the Edge extension in edge-extension/ writes: the tabs and groups of one or more windows.
+struct EdgeExport: Codable, Equatable {
+    struct Group: Codable, Equatable {
+        var id: Int
+        var title: String
+        var color: String
+        var collapsed: Bool?
+    }
+    struct Tab: Codable, Equatable {
+        var url: String
+        var title: String
+        var group: Int?
+        var active: Bool?
+    }
+    struct Window: Codable, Equatable {
+        var name: String
+        var groups: [Group]
+        var tabs: [Tab]
+    }
+    var kind: String
+    var windows: [Window]
+
+    static let expectedKind = "lindero-edge-export"
+}
+
+extension BrowserState {
+    /// Each window becomes a workspace. One that already has that name gets its tabs replaced and keeps its color and icon.
+    @discardableResult
+    mutating func add(_ export: EdgeExport) -> (workspaces: Int, tabs: Int) {
+        let colors: [WorkspaceColor] = [.green, .slate, .teal, .purple, .orange, .blue, .pink, .red]
+        var result = (workspaces: 0, tabs: 0)
+        for window in export.windows {
+            // Edge's own pages (edge://…) mean nothing here.
+            let usable = window.tabs.filter { $0.url.hasPrefix("http://") || $0.url.hasPrefix("https://") }
+            guard !usable.isEmpty else { continue }
+            let name = window.name.trimmingCharacters(in: .whitespaces)
+            var groups: [Int: TabGroup] = [:]
+            for group in window.groups {
+                groups[group.id] = TabGroup(name: group.title.isEmpty ? "Group" : group.title,
+                                            color: GroupColor(rawValue: group.color) ?? .grey, isOpen: group.collapsed != true)
+            }
+            let tabs = usable.map { tab in
+                BrowserTab(title: tab.title.isEmpty ? tab.url : tab.title, url: tab.url, groupID: tab.group.flatMap { groups[$0]?.id })
+            }
+            let at: Int
+            if let same = workspaces.firstIndex(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
+                at = same
+            } else {
+                workspaces.append(Workspace(name: name.isEmpty ? "From Edge" : name, color: colors[workspaces.count % colors.count],
+                                            icon: "square.grid.2x2.fill"))
+                at = workspaces.count - 1
+            }
+            workspaces[at].tabs = tabs
+            workspaces[at].groups = window.groups.compactMap { groups[$0.id] }
+            workspaces[at].activeTabID = usable.firstIndex { $0.active == true }.map { tabs[$0].id } ?? tabs[0].id
+            workspaces[at].normalize()
+            result.workspaces += 1
+            result.tabs += tabs.count
+        }
+        return result
+    }
+}
+
+/// Chrome Web Store addresses and files.
+enum ChromeStore {
+    static let home = "https://chromewebstore.google.com/category/extensions"
+
+    /// The extension's ID from a store page such as chromewebstore.google.com/detail/name/abcdefghijklmnopabcdefghijklmnop
+    static func id(in address: String?) -> String? {
+        guard let address, let url = URL(string: address), let host = url.host(),
+              host == "chromewebstore.google.com" || (host == "chrome.google.com" && url.path().hasPrefix("/webstore")) else { return nil }
+        return url.path().split(separator: "/").map(String.init).last(where: isID)
+    }
+
+    static func isID(_ text: String) -> Bool { text.count == 32 && text.allSatisfy { ("a"..."p").contains($0) } }
+
+    static func download(_ id: String) -> URL? {
+        URL(string: "https://clients2.google.com/service/update2/crx?response=redirect&prodversion=140.0.0.0&acceptformat=crx2,crx3&x=id%3D\(id)%26uc")
+    }
+
+    /// A .crx file is a zip file with a signature in front. Returns the zip, or nil if it's neither.
+    static func zip(in file: Data) -> Data? {
+        let bytes = [UInt8](file.prefix(16))
+        guard bytes.count == 16 else { return nil }
+        if bytes[0] == 0x50 && bytes[1] == 0x4b { return file }
+        guard bytes[0...3].elementsEqual(Array("Cr24".utf8)) else { return nil }
+        func number(_ at: Int) -> Int { (0..<4).reduce(0) { $0 | Int(bytes[at + $1]) << (8 * $1) } }
+        let start = number(4) == 2 ? 16 + number(8) + number(12) : 12 + number(8)
+        guard start < file.count - 1 else { return nil }
+        let zip = file.dropFirst(start)
+        return zip.starts(with: [0x50, 0x4b]) ? Data(zip) : nil
+    }
+}
+
 enum Emoji {
     /// The last emoji in some typed text, or nil if it has none.
     static func last(in text: String) -> String? {
@@ -448,7 +564,7 @@ enum AddressParser {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
         let lower = text.lowercased()
-        if lower.hasPrefix("http://") || lower.hasPrefix("https://") || lower == "about:blank" {
+        if lower.hasPrefix("http://") || lower.hasPrefix("https://") || lower == "about:blank" || lower.hasPrefix("webkit-extension://") {
             if let url = URL(string: text) { return url }
             return engine.url(for: text)
         }

@@ -162,7 +162,7 @@ private struct StripTab: View {
             }
         }
         .frame(minWidth: 0, maxWidth: .infinity, minHeight: 40, maxHeight: 40, alignment: .leading)
-        .background(isOn ? store.theme.selected : .clear)
+        .background(isOn ? store.theme.selected : store.isVisible(tab.id) ? store.theme.selected.opacity(0.45) : .clear)
         .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
         .contentShape(Rectangle())
         .padding(.horizontal, 7)
@@ -226,6 +226,9 @@ private struct TabMenu: View {
             Button("Duplicate", systemImage: "plus.square.on.square") { store.duplicate(tab.id) }
             if let url = tab.url {
                 Button("Copy link", systemImage: "link") { UIPasteboard.general.string = url }
+            }
+            if tab.id != store.activeTabID {
+                Button("Open beside this page", systemImage: "rectangle.split.2x1") { store.splitWith(tab.id) }
             }
         }
         Section {

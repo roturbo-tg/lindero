@@ -7,6 +7,7 @@ struct SettingsView: View {
     @State private var asksToClear = false
     @State private var picksBackup = false
     @State private var backup: BrowserState?
+    @State private var export: EdgeExport?
     @State private var problem: String?
 
     var body: some View {
@@ -27,12 +28,12 @@ struct SettingsView: View {
                 }
                 Section {
                     Button("Save a backup") { dismiss(); store.makeBackup() }
-                    Button("Restore a backup") { picksBackup = true }
+                    Button("Restore a backup or import from Edge") { picksBackup = true }
                     if let problem { Text(problem).foregroundStyle(.red) }
                 } header: {
                     Text("Workspaces")
                 } footer: {
-                    Text("A backup holds your workspaces, groups, tabs, favorites and settings. Logins and history aren't in it.")
+                    Text("A backup holds your workspaces, groups, tabs, favorites and settings. Logins, history and extensions aren't in it.")
                 }
                 Section("Privacy") {
                     Button("Clear website data", role: .destructive) { asksToClear = true }
@@ -56,12 +57,31 @@ struct SettingsView: View {
                 let tabs = found.workspaces.reduce(0) { $0 + $1.tabs.count }
                 Text("It has \(found.workspaces.count) workspaces and \(tabs) tabs. They replace everything that's here now.")
             }
+            .alert("Import from Edge?", isPresented: Binding(get: { export != nil }, set: { if !$0 { export = nil } }), presenting: export) { found in
+                Button("Import") { dismiss(); store.add(found) }
+                Button("Cancel", role: .cancel) {}
+            } message: { found in
+                Text(Self.summary(of: found, in: store.state))
+            }
         }
         .fileImporter(isPresented: $picksBackup, allowedContentTypes: [.json]) { result in
             guard case .success(let file) = result else { return }
-            backup = Storage.readBackup(file)
-            problem = backup == nil ? "That file isn't a \(AppInfo.name) backup." : nil
+            problem = nil
+            switch Storage.readBackup(file) {
+            case .backup(let found): backup = found
+            case .edge(let found): export = found
+            case nil: problem = "That file isn't a \(AppInfo.name) backup or an Edge export."
+            }
         }
+    }
+
+    private static func summary(of export: EdgeExport, in state: BrowserState) -> String {
+        let lines = export.windows.map { "\($0.name): \($0.tabs.count) tabs" }
+        let mine = Set(state.workspaces.map { $0.name.lowercased() })
+        let replaced = export.windows.map(\.name).filter { mine.contains($0.lowercased()) }
+        let note = replaced.isEmpty ? "They're added as new workspaces."
+            : "The tabs you have now in \(replaced.joined(separator: " and ")) are replaced. Everything else stays."
+        return lines.joined(separator: "\n") + "\n\n" + note
     }
 }
 

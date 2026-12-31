@@ -2,7 +2,7 @@
 
 Desktop-style iPad browser with vertical tabs, tab groups and workspaces.
 
-A native SwiftUI app on Apple's own web engine (WebKit), for iPadOS 17 and later. Tabs, groups and workspaces are saved on the iPad.
+A native SwiftUI app on Apple's own web engine (WebKit), for iPadOS 18.4 and later. Tabs, groups and workspaces are saved on the iPad.
 
 ## Installing
 

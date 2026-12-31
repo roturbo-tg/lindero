@@ -1,0 +1,74 @@
+{
+ "kind": "lindero-edge-export",
+ "windows": [
+  {
+   "name": "alpha",
+   "groups": [
+    {
+     "id": 7,
+     "title": "TOOLS",
+     "color": "cyan",
+     "collapsed": false
+    },
+    {
+     "id": 9,
+     "title": "",
+     "color": "pink",
+     "collapsed": true
+    },
+    {
+     "id": 11,
+     "title": "Only settings",
+     "color": "red"
+    }
+   ],
+   "tabs": [
+    {
+     "url": "https://a.example/",
+     "title": "A",
+     "group": 7
+    },
+    {
+     "url": "https://b.example/",
+     "title": "B",
+     "group": 7,
+     "active": true
+    },
+    {
+     "url": "edge://settings/",
+     "title": "Settings",
+     "group": 11
+    },
+    {
+     "url": "http://192.168.1.10:8080/",
+     "title": "",
+     "group": 9
+    }
+   ]
+  },
+  {
+   "name": "Beta",
+   "groups": [],
+   "tabs": [
+    {
+     "url": "https://c.example/",
+     "title": "C"
+    },
+    {
+     "url": "https://d.example/",
+     "title": "D"
+    }
+   ]
+  },
+  {
+   "name": "Empty",
+   "groups": [],
+   "tabs": [
+    {
+     "url": "edge://newtab/",
+     "title": "New tab"
+    }
+   ]
+  }
+ ]
+}

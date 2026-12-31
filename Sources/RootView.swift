@@ -64,6 +64,7 @@ struct RootView: View {
                 .padding(.top, 54)
             }
         }
+        .overlay(alignment: .bottom) { if store.notice == nil { StoreOffer() } }
         .overlay(alignment: .bottom) { noticeBar }
         .foregroundStyle(theme.text)
         .tint(theme.tint)
@@ -111,6 +112,18 @@ struct RootView: View {
     private func showForScreenshot() {
         switch ProcessInfo.processInfo.environment["LINDERO_SHOW"] {
         case "tabs": isFloating = true
+        case "extensions": store.panel = .extensions
+        case "split": store.toggleSplit()
+        case let name? where name.hasPrefix("install:"):
+            // Adds extensions from the store, waits for them, then opens the last one's pop-up.
+            Task {
+                for id in name.dropFirst(8).split(separator: ",") { await Extensions.shared.addFromStore(String(id), asks: false) }
+                store.activePage?.reload()
+                try? await Task.sleep(for: .seconds(20))
+                if let last = Extensions.shared.items.last { Extensions.shared.run(last) }
+                try? await Task.sleep(for: .seconds(15))
+                Extensions.shared.logState()
+            }
         case "history": store.panel = .history
         case "downloads": store.panel = .downloads
         case "favorites": store.panel = .favorites

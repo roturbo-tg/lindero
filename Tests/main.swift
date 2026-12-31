@@ -114,5 +114,41 @@ check(f.bar == BarItem.standard, "standard buttons")
 f.barItems = ["history", "fromTheFuture"]
 check(f.bar == [.history], "unknown buttons are skipped")
 
+// Split screen
+var p = Workspace(name: "Split", color: .blue, icon: "star")
+let p1 = p.tabs[0].id
+let p2 = p.addTab(url: "https://two.example")
+let p3 = p.addTab(url: "https://three.example")
+p.openSplit(p1, p2)
+check(p.visibleTabIDs == [p1, p2] && p.activeTabID == p2, "both halves show")
+p.activeTabID = p3
+check(p.visibleTabIDs == [p3], "another tab shows alone")
+p.activeTabID = p1
+check(p.visibleTabIDs == [p1, p2], "going back to a half shows both")
+p.closeTabs([p2])
+check(p.split == nil && p.visibleTabIDs == [p.activeTabID], "closing a half ends the split")
+
+// Import from Edge
+let export = try JSONDecoder().decode(EdgeExport.self, from: Data(contentsOf: URL(fileURLWithPath: "Tests/edge-export.json")))
+var i = BrowserState()
+i.workspaces.append(Workspace(name: "Alpha", color: .red, icon: "\u{1F600}"))
+let added = i.add(export)
+check(added.workspaces == 2 && added.tabs == 5, "web tabs only: \(added)")
+check(i.workspaces.map(\.name) == ["Default window", "Alpha", "Beta"], "same name is reused, new names are added")
+check(i.workspaces[1].color == .red && i.workspaces[1].icon == "\u{1F600}", "look is kept")
+check(i.workspaces[1].groups.map(\.name) == ["TOOLS", "Group"] && i.workspaces[1].groups.map(\.color) == [.cyan, .pink], "groups and colors")
+check(!i.workspaces[1].groups[1].isOpen, "collapsed groups stay collapsed")
+check(i.workspaces[1].activeTab?.url == "https://b.example/", "active tab")
+
+// Chrome extensions
+let someID = "ddkjiahejlhfcafbddmgiahcphecmpfh"
+check(ChromeStore.id(in: "https://chromewebstore.google.com/detail/ublock-origin-lite/\(someID)?hl=en") == someID, "store page")
+check(ChromeStore.id(in: "https://example.com/detail/x/\(someID)") == nil, "only the real store")
+let zipBytes = Data([0x50, 0x4b, 3, 4] + Array(repeating: 7, count: 20))
+check(ChromeStore.zip(in: zipBytes) == zipBytes, "plain zip")
+check(ChromeStore.zip(in: Data("Cr24".utf8) + Data([3, 0, 0, 0, 5, 0, 0, 0, 1, 2, 3, 4, 5]) + zipBytes) == zipBytes, "signature removed")
+check(ChromeStore.zip(in: Data("Cr24".utf8) + Data([3, 0, 0, 0, 255, 255, 255, 255, 1, 2, 3, 4, 5, 6])) == nil, "broken length")
+check(ChromeStore.zip(in: Data("<html>not found</html>".utf8)) == nil, "not an extension")
+
 print(failures == 0 ? "All checks passed" : "\(failures) checks failed")
 exit(failures == 0 ? 0 : 1)

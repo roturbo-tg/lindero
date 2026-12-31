@@ -3,6 +3,7 @@ import UIKit
 
 struct TopBar: View {
     @EnvironmentObject private var store: BrowserStore
+    @ObservedObject private var extensions = Extensions.shared
     @Binding var showsWorkspaces: Bool
 
     var body: some View {
@@ -17,7 +18,9 @@ struct TopBar: View {
         let theme = store.theme
         let pinned = store.state.workspaces.filter(\.isPinned)
         let room = width - CGFloat(pinned.count + 1) * 44 - 5 * 48 - 220
-        let items = store.state.bar.prefix(max(0, Int(room / 48)))
+        let fitting = max(0, Int(room / 48))
+        let items = store.state.bar.prefix(fitting)
+        let buttons = extensions.items.filter { $0.isPinned && $0.isOn }.prefix(fitting - items.count)
         return HStack(spacing: 4) {
             HStack(spacing: 0) {
                 IconButton(symbol: "square.on.square", label: "All workspaces") { showsWorkspaces.toggle() }
@@ -51,6 +54,7 @@ struct TopBar: View {
 
             address(theme)
 
+            ForEach(Array(buttons)) { ExtensionButton(item: $0) }
             ForEach(Array(items)) { item in
                 BarButton(item: item)
                     .contextMenu {
@@ -101,6 +105,7 @@ struct TopBar: View {
                 entry(.reopenTab)
             }
             Section {
+                entry(.extensions)
                 entry(.favorites)
                 entry(.history)
                 entry(.downloads)
@@ -116,6 +121,7 @@ struct TopBar: View {
                     if let url = page.url { ShareLink(item: url) }
                     entry(.print)
                     entry(.mobileSite)
+                    entry(.split)
                     entry(.pageOnly)
                 }
             }
@@ -165,6 +171,8 @@ private struct BarButton: View {
 
     private var isOpen: Bool {
         switch item {
+        case .extensions: return store.panel == .extensions
+        case .split: return store.workspace.visibleTabIDs.count > 1
         case .favorites: return store.panel == .favorites
         case .history: return store.panel == .history
         case .downloads: return store.panel == .downloads
@@ -202,7 +210,7 @@ private struct LockIcon: View {
     @ObservedObject var page: WebTab
 
     var body: some View {
-        let isSafe = page.isSecure && page.url?.scheme == "https"
+        let isSafe = page.isExtensionPage || (page.isSecure && page.url?.scheme == "https")
         Image(systemName: isSafe ? "lock.fill" : "exclamationmark.triangle")
             .font(.system(size: 13, weight: .semibold))
             .accessibilityLabel(isSafe ? "Secure connection" : "Not secure")

@@ -42,12 +42,19 @@ enum Storage {
         return file
     }
 
-    static func readBackup(_ file: URL) -> BrowserState? {
+    enum Found {
+        case backup(BrowserState)
+        case edge(EdgeExport)
+    }
+
+    static func readBackup(_ file: URL) -> Found? {
         let isScoped = file.startAccessingSecurityScopedResource()
         defer { if isScoped { file.stopAccessingSecurityScopedResource() } }
-        guard let data = try? Data(contentsOf: file), var state = try? JSONDecoder().decode(BrowserState.self, from: data) else { return nil }
+        guard let data = try? Data(contentsOf: file) else { return nil }
+        if let export = try? JSONDecoder().decode(EdgeExport.self, from: data), export.kind == EdgeExport.expectedKind { return .edge(export) }
+        guard var state = try? JSONDecoder().decode(BrowserState.self, from: data) else { return nil }
         state.normalize()
-        return state
+        return .backup(state)
     }
 
     /// Kept in case a restore was a mistake.

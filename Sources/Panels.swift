@@ -9,6 +9,7 @@ struct PanelView: View {
     var body: some View {
         Group {
             switch panel {
+            case .extensions: ExtensionsPanel()
             case .favorites: FavoritesPanel()
             case .history: HistoryPanel()
             case .downloads: DownloadsPanel()
@@ -24,7 +25,7 @@ struct PanelView: View {
 }
 
 /// A short list takes the height it needs. A long one scrolls.
-private struct PanelList<Content: View>: View {
+struct PanelList<Content: View>: View {
     let count: Int
     @ViewBuilder let content: Content
 
@@ -37,7 +38,7 @@ private struct PanelList<Content: View>: View {
     }
 }
 
-private struct PanelHeader<Extra: View>: View {
+struct PanelHeader<Extra: View>: View {
     @EnvironmentObject private var store: BrowserStore
     let title: String
     @ViewBuilder let extra: Extra
