@@ -13,15 +13,20 @@ enum Editor: Identifiable {
     case group(TabGroup)
     case workspace(Workspace)
     case newWorkspace
+    case settings
 
     var id: String {
         switch self {
         case .group(let group): return group.id.uuidString
         case .workspace(let workspace): return workspace.id.uuidString
         case .newWorkspace: return "new"
+        case .settings: return "settings"
         }
     }
 }
+
+/// The list open under the top bar's buttons.
+enum Panel { case favorites, history, downloads }
 
 /// The one object the interface talks to: saved state plus the pages that are loaded right now.
 @MainActor
@@ -32,6 +37,10 @@ final class BrowserStore: ObservableObject {
     @Published private(set) var loaded: [UUID: WebTab] = [:]
     @Published private(set) var notice: Notice?
     @Published var editor: Editor?
+    @Published var panel: Panel?
+    /// Only the page is on screen.
+    @Published var isPageOnly = false
+    @Published private(set) var history = Storage.loadHistory()
     /// Goes up when the address bar should take the keyboard.
     @Published private(set) var focusAddress = 0
 
@@ -39,11 +48,13 @@ final class BrowserStore: ObservableObject {
     private var recent: [UUID] = []
     private let maxLoaded = 10
     private var saveTask: Task<Void, Never>?
+    private var historyTask: Task<Void, Never>?
     private var watchers = Set<AnyCancellable>()
 
     init() {
         state = Storage.loadState()
         Storage.removeSessions(except: Set(state.workspaces.flatMap { $0.tabs.map(\.id) }))
+        Downloads.shared.announce = { [weak self] in self?.show($0) }
         NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)
             .sink { [weak self] _ in self?.unloadOldPages(keeping: 1) }
             .store(in: &watchers)
@@ -75,6 +86,8 @@ final class BrowserStore: ObservableObject {
     func saveEverything() {
         saveTask?.cancel()
         Storage.save(state)
+        historyTask?.cancel()
+        Storage.save(history)
         loaded.values.forEach { $0.saveSession() }
     }
 
@@ -123,6 +136,72 @@ final class BrowserStore: ObservableObject {
                 if tab.title == "New tab" { tab.title = url.host() ?? url.absoluteString }
             }
             if let title { tab.title = title }
+        }
+        if let title, let address = loaded[id]?.webView.url?.absoluteString {
+            history.rename(url: address, title: title)
+        }
+    }
+
+    // MARK: History and favorites
+
+    func visited(_ url: URL, title: String) {
+        history.add(url: url.absoluteString, title: title)
+        scheduleHistorySave()
+    }
+
+    func removeVisit(_ id: UUID) { history.remove(id); scheduleHistorySave() }
+    func clearHistory(since date: Date) { history.clear(since: date); scheduleHistorySave() }
+
+    private func scheduleHistorySave() {
+        historyTask?.cancel()
+        historyTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(3))
+            guard !Task.isCancelled, let copy = self?.history else { return }
+            await Task.detached(priority: .utility) { Storage.save(copy) }.value
+        }
+    }
+
+    func toggleFavorite() {
+        guard let tab = workspace.activeTab, let url = tab.url else { return }
+        state.toggleFavorite(url: url, title: tab.title)
+    }
+
+    func removeFavorite(_ id: UUID) { state.favorites?.removeAll { $0.id == id } }
+
+    /// From a list or another app: uses the tab on screen if it's empty, otherwise a new one.
+    func open(_ url: URL) {
+        panel = nil
+        if workspace.activeTab?.url != nil { state.active.addTab() }
+        go(url.absoluteString)
+    }
+
+    func zoom(for host: String?) -> Double { host.flatMap { state.zoom?[$0] } ?? 1 }
+
+    func setZoom(_ value: Double, for host: String?) {
+        guard let host else { return }
+        var all = state.zoom ?? [:]
+        all[host] = value == 1 ? nil : value
+        state.zoom = all
+        for page in loaded.values where page.webView.url?.host() == host { page.applyZoom() }
+    }
+
+    func perform(_ item: BarItem) {
+        func toggle(_ new: Panel) { panel = panel == new ? nil : new }
+        switch item {
+        case .favorites: toggle(.favorites)
+        case .history: toggle(.history)
+        case .downloads: toggle(.downloads)
+        case .share: break
+        case .find: activePage?.find()
+        case .newTab: newTab()
+        case .reopenTab: reopenClosedTab()
+        case .zoomIn: activePage?.changeZoom(1)
+        case .zoomOut: activePage?.changeZoom(-1)
+        case .mobileSite: activePage?.toggleMobileSite()
+        case .print: activePage?.printPage()
+        case .pageOnly:
+            panel = nil
+            isPageOnly = true
         }
     }
 
@@ -254,9 +333,29 @@ final class BrowserStore: ObservableObject {
 
     // MARK: Settings
 
+    func setBar(_ items: [BarItem]) { state.bar = items }
     func setTabListPinned(_ pinned: Bool) { state.isTabListPinned = pinned }
     func setStatusBarHidden(_ hidden: Bool) { state.hidesStatusBar = hidden }
     func setSearchEngine(_ engine: SearchEngine) { state.searchEngine = engine }
+
+    func makeBackup() {
+        if let file = Storage.writeBackup(state) {
+            show(Notice(text: "Saved \(file.lastPathComponent)", file: file))
+        } else {
+            show(Notice(text: "Couldn't save the backup"))
+        }
+    }
+
+    /// Replaces everything with a backup.
+    func restore(_ backup: BrowserState) {
+        Storage.keepCopyBeforeRestore(state)
+        for page in loaded.values { page.close() }
+        loaded = [:]
+        recent = []
+        state = backup
+        showActiveTab()
+        show(Notice(text: "Workspaces restored"))
+    }
 
     func clearWebsiteData() {
         Task {

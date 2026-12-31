@@ -232,6 +232,106 @@ enum SearchEngine: String, Codable, CaseIterable {
     }
 }
 
+struct Favorite: Codable, Identifiable, Equatable {
+    var id = UUID()
+    var url: String
+    var title: String
+}
+
+/// Buttons that can be shown in the top bar. All of them are in the menu too.
+enum BarItem: String, CaseIterable, Identifiable {
+    case favorites, history, downloads, share, find, newTab, reopenTab, zoomIn, zoomOut, mobileSite, print, pageOnly
+
+    static let standard: [BarItem] = [.favorites, .history, .downloads, .pageOnly]
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .favorites: return "Favorites"
+        case .history: return "History"
+        case .downloads: return "Downloads"
+        case .share: return "Share"
+        case .find: return "Find on page"
+        case .newTab: return "New tab"
+        case .reopenTab: return "Reopen closed tab"
+        case .zoomIn: return "Zoom in"
+        case .zoomOut: return "Zoom out"
+        case .mobileSite: return "Desktop or mobile site"
+        case .print: return "Print"
+        case .pageOnly: return "Hide everything but the page"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .favorites: return "star.square.on.square"
+        case .history: return "clock.arrow.circlepath"
+        case .downloads: return "arrow.down.to.line"
+        case .share: return "square.and.arrow.up"
+        case .find: return "doc.text.magnifyingglass"
+        case .newTab: return "plus"
+        case .reopenTab: return "arrow.uturn.backward"
+        case .zoomIn: return "plus.magnifyingglass"
+        case .zoomOut: return "minus.magnifyingglass"
+        case .mobileSite: return "ipad.and.iphone"
+        case .print: return "printer"
+        case .pageOnly: return "arrow.up.left.and.arrow.down.right"
+        }
+    }
+}
+
+struct Visit: Codable, Identifiable, Equatable {
+    var id = UUID()
+    var url: String
+    var title: String
+    var date: Date
+}
+
+/// Visited pages, newest first. A page visited again on the same day moves up and isn't listed twice.
+struct History: Codable, Equatable {
+    static let limit = 3000
+    private(set) var visits: [Visit] = []
+
+    mutating func add(url: String, title: String, date: Date = Date(), calendar: Calendar = .current) {
+        guard url.hasPrefix("http://") || url.hasPrefix("https://") else { return }
+        visits.removeAll { $0.url == url && calendar.isDate($0.date, inSameDayAs: date) }
+        visits.insert(Visit(url: url, title: title.isEmpty ? url : title, date: date), at: 0)
+        if visits.count > Self.limit { visits.removeLast(visits.count - Self.limit) }
+    }
+
+    /// Titles often arrive after the page does.
+    mutating func rename(url: String, title: String) {
+        if let i = visits.firstIndex(where: { $0.url == url }), visits[i].title != title { visits[i].title = title }
+    }
+
+    mutating func remove(_ id: UUID) { visits.removeAll { $0.id == id } }
+    mutating func clear(since date: Date) { visits.removeAll { $0.date >= date } }
+
+    func matching(_ text: String) -> [Visit] {
+        let words = text.lowercased().split(separator: " ")
+        guard !words.isEmpty else { return visits }
+        return visits.filter { visit in
+            let all = (visit.title + " " + visit.url).lowercased()
+            return words.allSatisfy { all.contains($0) }
+        }
+    }
+}
+
+/// Links handed over by other apps or a Shortcut: plain web links, or lindero://open?url=…
+enum ExternalLink {
+    static func webAddress(in url: URL) -> URL? {
+        if isWeb(url) { return url }
+        guard url.scheme?.lowercased() == "lindero",
+              let value = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "url" })?.value,
+              let target = URL(string: value), isWeb(target) else { return nil }
+        return target
+    }
+
+    private static func isWeb(_ url: URL) -> Bool {
+        ["http", "https"].contains(url.scheme?.lowercased() ?? "") && !(url.host() ?? "").isEmpty
+    }
+}
+
 struct ClosedTab: Codable, Equatable {
     var url: String
     var title: String
@@ -246,6 +346,26 @@ struct BrowserState: Codable, Equatable {
     var searchEngine = SearchEngine.google
     var hidesStatusBar: Bool?
     var recentlyClosed: [ClosedTab] = []
+    var favorites: [Favorite]?
+    /// Page zoom by site.
+    var zoom: [String: Double]?
+    /// Buttons in the top bar, in order. Plain text, so a name from a newer version can't make the file unreadable.
+    var barItems: [String]?
+
+    var bar: [BarItem] {
+        get { barItems?.compactMap(BarItem.init(rawValue:)) ?? BarItem.standard }
+        set { barItems = newValue.map(\.rawValue) }
+    }
+
+    func isFavorite(_ url: String) -> Bool { favorites?.contains { $0.url == url } ?? false }
+
+    mutating func toggleFavorite(url: String, title: String) {
+        if isFavorite(url) {
+            favorites?.removeAll { $0.url == url }
+        } else {
+            favorites = (favorites ?? []) + [Favorite(url: url, title: title)]
+        }
+    }
 
     init() {
         let first = Workspace(name: "Default window", color: .graphite, icon: "macwindow", isDefault: true)

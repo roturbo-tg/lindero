@@ -23,6 +23,38 @@ enum Storage {
         return url
     }
 
+    private static let historyFile = root.appendingPathComponent("history.json")
+
+    static func loadHistory() -> History {
+        (try? JSONDecoder().decode(History.self, from: Data(contentsOf: historyFile))) ?? History()
+    }
+
+    static func save(_ history: History) {
+        try? JSONEncoder().encode(history).write(to: historyFile, options: .atomic)
+    }
+
+    /// A copy of all workspaces, tabs and favorites that can be carried to another install.
+    static func writeBackup(_ state: BrowserState) -> URL? {
+        let day = Date().formatted(.iso8601.year().month().day())
+        let file = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("\(AppInfo.name) backup \(day).json")
+        guard let data = try? JSONEncoder().encode(state), (try? data.write(to: file, options: .atomic)) != nil else { return nil }
+        return file
+    }
+
+    static func readBackup(_ file: URL) -> BrowserState? {
+        let isScoped = file.startAccessingSecurityScopedResource()
+        defer { if isScoped { file.stopAccessingSecurityScopedResource() } }
+        guard let data = try? Data(contentsOf: file), var state = try? JSONDecoder().decode(BrowserState.self, from: data) else { return nil }
+        state.normalize()
+        return state
+    }
+
+    /// Kept in case a restore was a mistake.
+    static func keepCopyBeforeRestore(_ state: BrowserState) {
+        try? JSONEncoder().encode(state).write(to: root.appendingPathComponent("state-before-restore.json"), options: .atomic)
+    }
+
     private static let stateFile = root.appendingPathComponent("state.json")
 
     static func loadState() -> BrowserState {

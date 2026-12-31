@@ -20,7 +20,6 @@ final class WebTab: NSObject, ObservableObject {
 
     private var watchers = Set<AnyCancellable>()
     private var lastRequest: URL?
-    private var downloadFiles: [ObjectIdentifier: URL] = [:]
     /// Hosts whose bad certificate the user accepted, until the app closes.
     private static var trustedHosts = Set<String>()
 
@@ -64,6 +63,8 @@ final class WebTab: NSObject, ObservableObject {
             guard let self, let value else { return }
             url = value
             store?.pageChanged(id, url: value, title: nil)
+            // Sites that change the address without loading a page.
+            if !webView.isLoading { store?.visited(value, title: webView.title ?? "") }
         }.store(in: &watchers)
         webView.publisher(for: \.title).sink { [weak self] value in
             guard let self, let value, !value.isEmpty else { return }
@@ -105,6 +106,27 @@ final class WebTab: NSObject, ObservableObject {
     func goBack() { failure = nil; webView.goBack() }
     func goForward() { failure = nil; webView.goForward() }
     func find() { webView.findInteraction?.presentFindNavigator(showingReplace: false) }
+
+    private static let zoomSteps = [0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3]
+    var zoom: Double { store?.zoom(for: webView.url?.host()) ?? 1 }
+
+    func changeZoom(_ step: Int) {
+        let at = Self.zoomSteps.firstIndex { $0 >= zoom } ?? 5
+        let next = min(max(at + step, 0), Self.zoomSteps.count - 1)
+        store?.setZoom(Self.zoomSteps[next], for: webView.url?.host())
+    }
+
+    func resetZoom() { store?.setZoom(1, for: webView.url?.host()) }
+    func applyZoom() { webView.pageZoom = zoom }
+
+    func printPage() {
+        let printer = UIPrintInteractionController.shared
+        let info = UIPrintInfo.printInfo()
+        info.jobName = webView.title ?? AppInfo.name
+        printer.printInfo = info
+        printer.printFormatter = webView.viewPrintFormatter()
+        printer.present(animated: true)
+    }
 
     func toggleMobileSite() {
         usesMobileSite.toggle()
@@ -164,14 +186,19 @@ extension WebTab: WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
-        download.delegate = self
+        Downloads.shared.start(download)
     }
 
     func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
-        download.delegate = self
+        Downloads.shared.start(download)
     }
 
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { fetchIcon() }
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) { applyZoom() }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        if let url = webView.url { store?.visited(url, title: webView.title ?? "") }
+        fetchIcon()
+    }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         let error = error as NSError
@@ -264,34 +291,5 @@ extension WebTab: WKUIDelegate {
             }
             return UIMenu(children: [UIMenu(options: .displayInline, children: [open, show])] + suggested)
         }
-    }
-}
-
-// MARK: - Downloads
-
-extension WebTab: WKDownloadDelegate {
-    func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String) async -> URL? {
-        let name = (suggestedFilename as NSString).lastPathComponent
-        let base = (name as NSString).deletingPathExtension
-        let ending = (name as NSString).pathExtension
-        var file = Storage.downloads.appendingPathComponent(name)
-        var copy = 2
-        while FileManager.default.fileExists(atPath: file.path) {
-            file = Storage.downloads.appendingPathComponent("\(base) \(copy)" + (ending.isEmpty ? "" : ".\(ending)"))
-            copy += 1
-        }
-        downloadFiles[ObjectIdentifier(download)] = file
-        store?.show(Notice(text: "Downloading \(file.lastPathComponent)"))
-        return file
-    }
-
-    func downloadDidFinish(_ download: WKDownload) {
-        guard let file = downloadFiles.removeValue(forKey: ObjectIdentifier(download)) else { return }
-        store?.show(Notice(text: "Downloaded \(file.lastPathComponent)", file: file))
-    }
-
-    func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
-        let name = downloadFiles.removeValue(forKey: ObjectIdentifier(download))?.lastPathComponent ?? "file"
-        store?.show(Notice(text: "Couldn't download \(name): \(error.localizedDescription)"))
     }
 }

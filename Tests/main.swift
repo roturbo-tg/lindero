@@ -82,5 +82,37 @@ check(Emoji.last(in: "abc 123 #") == nil, "text and digits are not emoji")
 let old = try JSONDecoder().decode(BrowserState.self, from: Data(contentsOf: URL(fileURLWithPath: "Tests/state.json")))
 check(old.workspaces.first?.tabs.count == 3 && old.workspaces.first?.groups.count == 1, "0.1 save opens")
 
+// History
+var h = History()
+let noon = Calendar.current.date(bySettingHour: 12, minute: 0, second: 0, of: Date())!
+h.add(url: "https://a.example", title: "Apple pie", date: noon.addingTimeInterval(-86400))
+h.add(url: "https://b.example", title: "", date: noon)
+h.add(url: "https://a.example", title: "Apple pie", date: noon.addingTimeInterval(60))
+h.add(url: "https://b.example", title: "", date: noon.addingTimeInterval(120))
+h.add(url: "about:blank", title: "", date: noon)
+check(h.visits.map(\.url) == ["https://b.example", "https://a.example", "https://a.example"], "once per day, newest first")
+h.rename(url: "https://b.example", title: "Bread")
+check(h.visits[0].title == "Bread", "late title")
+check(h.matching("pie apple").count == 2 && h.matching("b.example bread").count == 1, "search")
+h.clear(since: noon)
+check(h.visits.count == 1, "clearing today keeps yesterday")
+
+// Links from other apps
+func external(_ text: String) -> String { ExternalLink.webAddress(in: URL(string: text)!)?.absoluteString ?? "nil" }
+check(external("https://a.example/x?y=1") == "https://a.example/x?y=1", "web link")
+check(external("lindero://open?url=https%3A%2F%2Fa.example%2Fx%3Fy%3D1%26z%3D2") == "https://a.example/x?y=1&z=2", "own scheme")
+check(external("lindero://open?url=javascript%3Aalert(1)") == "nil", "only web links get in")
+check(external("lindero://open") == "nil", "nothing to open")
+
+// Favorites and the top bar
+var f = BrowserState()
+f.toggleFavorite(url: "https://a.example", title: "A")
+check(f.isFavorite("https://a.example"), "favorite added")
+f.toggleFavorite(url: "https://a.example", title: "A")
+check(!f.isFavorite("https://a.example"), "favorite removed")
+check(f.bar == BarItem.standard, "standard buttons")
+f.barItems = ["history", "fromTheFuture"]
+check(f.bar == [.history], "unknown buttons are skipped")
+
 print(failures == 0 ? "All checks passed" : "\(failures) checks failed")
 exit(failures == 0 ? 0 : 1)

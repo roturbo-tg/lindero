@@ -4,15 +4,24 @@ import UIKit
 struct TopBar: View {
     @EnvironmentObject private var store: BrowserStore
     @Binding var showsWorkspaces: Bool
-    @Binding var isFull: Bool
-    @State private var asksToClear = false
 
     var body: some View {
+        // The width decides how many of the chosen buttons fit beside a usable address bar.
+        GeometryReader { space in bar(width: space.size.width) }
+            .frame(height: 52)
+            // The iPad's rounded screen corners would clip anything closer to the edge.
+            .padding(.horizontal, 12)
+    }
+
+    private func bar(width: CGFloat) -> some View {
         let theme = store.theme
-        HStack(spacing: 4) {
+        let pinned = store.state.workspaces.filter(\.isPinned)
+        let room = width - CGFloat(pinned.count + 1) * 44 - 5 * 48 - 220
+        let items = store.state.bar.prefix(max(0, Int(room / 48)))
+        return HStack(spacing: 4) {
             HStack(spacing: 0) {
                 IconButton(symbol: "square.on.square", label: "All workspaces") { showsWorkspaces.toggle() }
-                ForEach(store.state.workspaces.filter(\.isPinned)) { workspace in
+                ForEach(pinned) { workspace in
                     let isOn = workspace.id == store.workspace.id
                     Button { store.selectWorkspace(workspace.id) } label: {
                         WorkspaceBadge(workspace: workspace)
@@ -23,7 +32,12 @@ struct TopBar: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel("Workspace \(workspace.name)")
                     .accessibilityAddTraits(isOn ? .isSelected : [])
-                    .contextMenu { Button("Edit workspace", systemImage: "pencil") { store.editor = .workspace(workspace) } }
+                    .contextMenu {
+                        Button("Edit workspace", systemImage: "pencil") { store.editor = .workspace(workspace) }
+                        Button("Hide from top bar", systemImage: "pin.slash") {
+                            store.updateWorkspace(workspace.id) { $0.isPinned = false }
+                        }
+                    }
                 }
             }
             .background(theme.field, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -35,63 +49,79 @@ struct TopBar: View {
                 IconButton(symbol: "arrow.clockwise", label: "Reload") {}.disabled(true).opacity(0.35)
             }
 
-            HStack(spacing: 8) {
-                if let page = store.activePage {
-                    LockIcon(page: page)
-                } else {
-                    Image(systemName: "magnifyingglass").font(.system(size: 14, weight: .semibold))
-                }
-                AddressField(text: store.workspace.activeTab?.url ?? "", tabID: store.activeTabID,
-                             focusCount: store.focusAddress, muted: theme.muted) { store.go($0) }
-            }
-            .padding(.horizontal, 16)
-            .frame(height: 40)
-            .background(theme.field, in: Capsule())
-            .contentShape(Capsule())
-            .onTapGesture { store.focusAddressBar() }
+            address(theme)
 
-            IconButton(symbol: "arrow.up.left.and.arrow.down.right", label: "Hide everything but the page", size: 17) {
-                showsWorkspaces = false
-                isFull = true
+            ForEach(Array(items)) { item in
+                BarButton(item: item)
+                    .contextMenu {
+                        Button("Hide from top bar", systemImage: "eye.slash") { store.setBar(store.state.bar.filter { $0 != item }) }
+                        Button("Customize top bar", systemImage: "slider.horizontal.3") { store.editor = .settings }
+                    }
             }
             moreMenu
         }
         .frame(height: 52)
-        // The iPad's rounded screen corners would clip anything closer to the edge.
-        .padding(.horizontal, 12)
-        .confirmationDialog("Clear website data?", isPresented: $asksToClear, titleVisibility: .visible) {
-            Button("Clear", role: .destructive) { store.clearWebsiteData() }
-        } message: {
-            Text("This signs you out of every site and empties the cache. Your tabs, groups and workspaces stay.")
+    }
+
+    private func address(_ theme: Theme) -> some View {
+        let url = store.workspace.activeTab?.url
+        let isFavorite = url.map(store.state.isFavorite) ?? false
+        return HStack(spacing: 8) {
+            if let page = store.activePage {
+                LockIcon(page: page)
+            } else {
+                Image(systemName: "magnifyingglass").font(.system(size: 14, weight: .semibold))
+            }
+            AddressField(text: url ?? "", tabID: store.activeTabID,
+                         focusCount: store.focusAddress, muted: theme.muted) { store.go($0) }
+            if url != nil {
+                Button { store.toggleFavorite() } label: {
+                    Image(systemName: isFavorite ? "star.fill" : "star")
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(isFavorite ? theme.tint : theme.text)
+                        .frame(width: 40, height: 40)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(isFavorite ? "Remove from favorites" : "Add to favorites")
+            }
         }
+        .padding(.leading, 16)
+        .padding(.trailing, url == nil ? 16 : 6)
+        .frame(height: 40)
+        .background(theme.field, in: Capsule())
+        .contentShape(Capsule())
+        .onTapGesture { store.focusAddressBar() }
     }
 
     private var moreMenu: some View {
         Menu {
             Section {
-                Button("New tab", systemImage: "plus") { store.newTab() }
-                Button("Reopen closed tab", systemImage: "arrow.uturn.backward") { store.reopenClosedTab() }
-                    .disabled(store.state.recentlyClosed.isEmpty)
+                entry(.newTab)
+                entry(.reopenTab)
+            }
+            Section {
+                entry(.favorites)
+                entry(.history)
+                entry(.downloads)
             }
             if let page = store.activePage {
+                Section("Zoom: \(Int((page.zoom * 100).rounded()))%") {
+                    entry(.zoomIn)
+                    entry(.zoomOut)
+                    if page.zoom != 1 { Button("Back to 100%", systemImage: "1.magnifyingglass") { page.resetZoom() } }
+                }
                 Section {
-                    Button("Find on page", systemImage: "magnifyingglass") { page.find() }
+                    entry(.find)
                     if let url = page.url { ShareLink(item: url) }
-                    Button("Switch desktop or mobile site", systemImage: "ipad.and.iphone") { page.toggleMobileSite() }
+                    entry(.print)
+                    entry(.mobileSite)
+                    entry(.pageOnly)
                 }
             }
             Section {
-                Picker(selection: Binding(get: { store.state.searchEngine }, set: { store.setSearchEngine($0) })) {
-                    ForEach(SearchEngine.allCases, id: \.self) { Text($0.name) }
-                } label: {
-                    Label("Search with", systemImage: "text.magnifyingglass")
-                }
-                .pickerStyle(.menu)
-                Toggle("Show status bar", systemImage: "clock", isOn: Binding(
-                    get: { store.state.hidesStatusBar != true }, set: { store.setStatusBarHidden(!$0) }))
-                Button("Clear website data", systemImage: "trash", role: .destructive) { asksToClear = true }
+                Button("Settings", systemImage: "gearshape") { store.editor = .settings }
             }
-            Text("\(AppInfo.name) \(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "")")
         } label: {
             Image(systemName: "ellipsis")
                 .font(.system(size: 19, weight: .medium))
@@ -100,6 +130,54 @@ struct TopBar: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("More")
+    }
+
+    private func entry(_ item: BarItem) -> some View {
+        Button(item.title, systemImage: item.symbol) { store.perform(item) }
+            .disabled(item == .reopenTab && store.state.recentlyClosed.isEmpty)
+    }
+}
+
+/// One of the buttons chosen for the top bar.
+private struct BarButton: View {
+    @EnvironmentObject private var store: BrowserStore
+    let item: BarItem
+
+    var body: some View {
+        if item == .share {
+            if let url = store.activePage?.url {
+                ShareLink(item: url) {
+                    Image(systemName: item.symbol).font(.system(size: 17, weight: .medium)).frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(item.title)
+            } else {
+                IconButton(symbol: item.symbol, label: item.title, size: 17) {}.disabled(true).opacity(0.35)
+            }
+        } else {
+            let isOff = !isAvailable
+            IconButton(symbol: item.symbol, label: item.title, size: 17) { store.perform(item) }
+                .background(isOpen ? store.theme.selected : .clear, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .disabled(isOff)
+                .opacity(isOff ? 0.35 : 1)
+        }
+    }
+
+    private var isOpen: Bool {
+        switch item {
+        case .favorites: return store.panel == .favorites
+        case .history: return store.panel == .history
+        case .downloads: return store.panel == .downloads
+        default: return false
+        }
+    }
+
+    private var isAvailable: Bool {
+        switch item {
+        case .find, .zoomIn, .zoomOut, .mobileSite, .print: return store.activePage != nil
+        case .reopenTab: return !store.state.recentlyClosed.isEmpty
+        default: return true
+        }
     }
 }
 

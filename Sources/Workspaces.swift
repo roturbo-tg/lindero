@@ -79,6 +79,7 @@ struct EditorSheet: View {
         case .group(let group): GroupEditor(group: group)
         case .workspace(let workspace): WorkspaceEditor(workspace: workspace)
         case .newWorkspace: WorkspaceEditor(workspace: nil)
+        case .settings: SettingsView()
         }
     }
 }

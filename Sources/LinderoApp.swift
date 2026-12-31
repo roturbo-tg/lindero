@@ -10,6 +10,7 @@ struct LinderoApp: App {
             RootView()
                 .environmentObject(store)
                 .preferredColorScheme(.dark)
+                .onOpenURL { if let url = ExternalLink.webAddress(in: $0) { store.open(url) } }
         }
         .onChange(of: phase) {
             if phase == .active { store.followSystemAppearance() } else { store.saveEverything() }

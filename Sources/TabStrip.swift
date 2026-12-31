@@ -1,118 +1,110 @@
 import SwiftUI
 import UIKit
 
-// The left side in its two forms: icons only (TabRail) and with names (TabList).
+/// The left side. It is one view that gets wider: icons keep their place and names appear beside them.
+struct TabStrip: View {
+    static let narrow: CGFloat = 56
+    static let wide: CGFloat = 296
 
-struct TabRail: View {
     @EnvironmentObject private var store: BrowserStore
-    let open: () -> Void
-
-    var body: some View {
-        let theme = store.theme
-        VStack(spacing: 0) {
-            IconButton(symbol: "chevron.right", label: "Show tab names", size: 17, width: 56, action: open)
-            StripScroller {
-                ForEach(store.workspace.sections) { section in
-                    switch section {
-                    case .tab(let tab):
-                        RailTab(tab: tab, width: 56)
-                    case .group(let group, let tabs):
-                        Button { store.toggleGroup(group.id) } label: {
-                            Image(systemName: group.isOpen ? "chevron.down" : "chevron.right")
-                                .font(.system(size: 12, weight: .bold))
-                                .foregroundStyle(Theme.ink)
-                                .frame(width: 34, height: 30)
-                                .background(group.color.color, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                                .frame(width: 56, height: 44)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("\(group.name) tab group")
-                        .contextMenu { GroupMenu(group: group) }
-                        .acceptsTabs(intoGroup: group.id)
-                        if group.isOpen {
-                            GroupLine(color: group.color.color) {
-                                ForEach(tabs) { RailTab(tab: $0, width: 53) }
-                            }
-                        }
-                    }
-                }
-            }
-            Divider().overlay(theme.line)
-            IconButton(symbol: "plus", label: "New tab", size: 20, width: 56) { store.newTab() }
-                .frame(height: 52)
-        }
-    }
-}
-
-struct TabList: View {
-    @EnvironmentObject private var store: BrowserStore
-    let close: () -> Void
-    /// A tab was chosen, so a floating list can go away.
+    let isWide: Bool
+    let toggle: () -> Void
+    let togglePin: () -> Void
+    /// A tab was chosen, so a floating strip can shrink again.
     let picked: () -> Void
 
     var body: some View {
         let theme = store.theme
         let isPinned = store.state.isTabListPinned
         VStack(spacing: 0) {
-            HStack {
-                IconButton(symbol: "chevron.left", label: "Shrink to icons", size: 17, width: 56, action: close)
-                Spacer()
-                IconButton(symbol: isPinned ? "pin.fill" : "pin", label: "Keep tab list open", size: 17, width: 48) {
-                    store.setTabListPinned(!isPinned)
+            HStack(spacing: 0) {
+                Button(action: toggle) {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 17, weight: .medium))
+                        .rotationEffect(.degrees(isWide ? 180 : 0))
+                        .frame(width: Self.narrow, height: 44)
+                        .contentShape(Rectangle())
                 }
-                .foregroundStyle(isPinned ? theme.text : theme.muted)
+                .buttonStyle(.plain)
+                .accessibilityLabel(isWide ? "Shrink to icons" : "Show tab names")
+                Spacer(minLength: 0)
+                if isWide {
+                    IconButton(symbol: isPinned ? "pin.fill" : "pin", label: "Keep tab names open", size: 17, width: 48, action: togglePin)
+                        .foregroundStyle(isPinned ? theme.text : theme.muted)
+                        .transition(.opacity)
+                }
             }
             StripScroller {
                 ForEach(store.workspace.sections) { section in
                     switch section {
                     case .tab(let tab):
-                        ListTab(tab: tab, picked: picked)
+                        StripTab(tab: tab, isWide: isWide, picked: picked)
                     case .group(let group, let tabs):
                         header(group)
                         if group.isOpen {
-                            GroupLine(color: group.color.color) {
-                                ForEach(tabs) { ListTab(tab: $0, picked: picked) }
+                            VStack(spacing: 0) {
+                                ForEach(tabs) { StripTab(tab: $0, isWide: isWide, picked: picked) }
+                            }
+                            // The line in the group's color beside its tabs.
+                            .overlay(alignment: .leading) {
+                                Rectangle().fill(group.color.color).frame(width: 3).padding(.leading, 2)
                             }
                         }
                     }
                 }
             }
-            .padding(.horizontal, 8)
             Divider().overlay(theme.line)
             Button { store.newTab(); picked() } label: {
-                Label("New tab", systemImage: "plus")
-                    .padding(.horizontal, 18)
-                    .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
-                    .contentShape(Rectangle())
+                HStack(spacing: 0) {
+                    Image(systemName: "plus").font(.system(size: 20, weight: .medium)).frame(width: Self.narrow)
+                    if isWide { Text("New tab").fixedSize().transition(.opacity) }
+                }
+                .frame(minWidth: 0, maxWidth: .infinity, minHeight: 52, alignment: .leading)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("New tab")
         }
+        .frame(width: isWide ? Self.wide : Self.narrow)
+        .clipped()
     }
 
     private func header(_ group: TabGroup) -> some View {
         HStack(spacing: 0) {
-            Button { store.toggleGroup(group.id) } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: group.isOpen ? "chevron.down" : "chevron.right").font(.system(size: 11, weight: .bold))
-                    Text(group.name).font(.system(size: 15, weight: .semibold)).lineLimit(1)
+            Button { withAnimation(.easeOut(duration: 0.18)) { store.toggleGroup(group.id) } } label: {
+                HStack(spacing: 0) {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 12, weight: .bold))
+                        .rotationEffect(.degrees(group.isOpen ? 90 : 0))
+                        .frame(width: 34, height: 30)
+                    if isWide {
+                        Text(group.name).font(.system(size: 15, weight: .semibold)).lineLimit(1)
+                            .padding(.trailing, 11)
+                            .transition(.opacity)
+                    }
                 }
                 .foregroundStyle(Theme.ink)
-                .padding(.horizontal, 10)
-                .frame(height: 32)
                 .background(group.color.color, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .padding(.leading, 11)
+                .frame(minWidth: 0, maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("\(group.name) tab group")
             .accessibilityHint(group.isOpen ? "Closes the group" : "Opens the group")
-            IconButton(symbol: "plus", label: "New tab in \(group.name)", size: 16, width: 40) {
-                store.newTab(inGroup: group.id)
-                picked()
+            if isWide {
+                HStack(spacing: 0) {
+                    IconButton(symbol: "plus", label: "New tab in \(group.name)", size: 16, width: 40) {
+                        store.newTab(inGroup: group.id)
+                        picked()
+                    }
+                    IconButton(symbol: "pencil", label: "Edit \(group.name)", size: 16, width: 40) { store.editGroup(group.id) }
+                }
+                .padding(.trailing, 7)
+                .transition(.opacity)
             }
-            IconButton(symbol: "pencil", label: "Edit \(group.name)", size: 16, width: 40) { store.editGroup(group.id) }
         }
-        .frame(height: 46)
+        .frame(height: 44)
         .contextMenu { GroupMenu(group: group) }
         .acceptsTabs(intoGroup: group.id)
     }
@@ -139,66 +131,42 @@ private struct StripScroller<Content: View>: View {
     }
 }
 
-/// The line in the group's colour beside its tabs.
-private struct GroupLine<Content: View>: View {
-    let color: Color
-    @ViewBuilder let content: Content
-
-    var body: some View {
-        HStack(spacing: 0) {
-            Rectangle().fill(color).frame(width: 3)
-            VStack(spacing: 0) { content }
-        }
-    }
-}
-
-private struct RailTab: View {
+private struct StripTab: View {
     @EnvironmentObject private var store: BrowserStore
     let tab: BrowserTab
-    let width: CGFloat
-
-    var body: some View {
-        let isOn = tab.id == store.activeTabID
-        Button { store.select(tab.id) } label: {
-            TabIcon(tab: tab)
-                .frame(width: 42, height: 40)
-                .background(isOn ? store.theme.selected : .clear, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                .frame(width: width, height: 44)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(tab.title)
-        .accessibilityAddTraits(isOn ? .isSelected : [])
-        .tabActions(tab)
-    }
-}
-
-private struct ListTab: View {
-    @EnvironmentObject private var store: BrowserStore
-    let tab: BrowserTab
+    let isWide: Bool
     let picked: () -> Void
 
     var body: some View {
         let isOn = tab.id == store.activeTabID
+        // A fixed width, so the title doesn't shorten and lengthen while the strip is moving.
+        let titleWidth = TabStrip.wide - 14 - 42 - 8 - (isOn ? 40 : 0)
         HStack(spacing: 0) {
             Button { store.select(tab.id); picked() } label: {
-                HStack(spacing: 12) {
-                    TabIcon(tab: tab)
-                    Text(tab.title).font(.system(size: 16)).lineLimit(1)
-                    Spacer(minLength: 0)
+                HStack(spacing: 0) {
+                    TabIcon(tab: tab).frame(width: 42, height: 40)
+                    if isWide {
+                        Text(tab.title).font(.system(size: 16)).lineLimit(1)
+                            .frame(width: titleWidth, alignment: .leading)
+                            .transition(.opacity)
+                    }
                 }
-                .padding(.leading, 10)
-                .frame(height: 44)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(tab.title)
             .accessibilityAddTraits(isOn ? .isSelected : [])
-            if isOn {
-                IconButton(symbol: "xmark", label: "Close \(tab.title)", size: 14) { store.closeTab(tab.id) }
+            if isWide && isOn {
+                IconButton(symbol: "xmark", label: "Close \(tab.title)", size: 14, width: 40) { store.closeTab(tab.id) }
+                    .transition(.opacity)
             }
         }
-        .background(isOn ? store.theme.selected : .clear, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-        .padding(.leading, tab.groupID == nil ? 0 : 5)
+        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 40, maxHeight: 40, alignment: .leading)
+        .background(isOn ? store.theme.selected : .clear)
+        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .contentShape(Rectangle())
+        .padding(.horizontal, 7)
+        .padding(.vertical, 2)
         .tabActions(tab)
     }
 }

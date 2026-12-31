@@ -4,47 +4,42 @@ import SwiftUI
 struct RootView: View {
     @EnvironmentObject private var store: BrowserStore
     @State private var showsWorkspaces = false
-    @State private var showsTabList = false
-    @State private var isFull = false
+    /// Names are showing without being pinned, floating over the page.
+    @State private var isFloating = false
 
     private var theme: Theme { store.theme }
     private var isPinned: Bool { store.state.isTabListPinned }
+    private var isFull: Bool { store.isPageOnly }
 
     var body: some View {
         VStack(spacing: 0) {
             if !isFull {
-                TopBar(showsWorkspaces: $showsWorkspaces, isFull: $isFull)
+                TopBar(showsWorkspaces: $showsWorkspaces)
             }
             ZStack(alignment: .leading) {
-                HStack(spacing: 0) {
-                    if !isFull {
-                        if isPinned {
-                            TabList(close: closeTabList, picked: {}).frame(width: 296)
-                        } else {
-                            TabRail(open: { slide(true) }).frame(width: 56)
-                        }
-                    }
-                    PageArea()
-                        .clipShape(UnevenRoundedRectangle(topLeadingRadius: isFull ? 0 : 12, style: .continuous))
-                        .ignoresSafeArea(.container, edges: isFull ? .all : [.bottom, .trailing])
-                }
-                if showsTabList && !isPinned && !isFull {
+                PageArea()
+                    .clipShape(UnevenRoundedRectangle(topLeadingRadius: isFull ? 0 : 12, style: .continuous))
+                    .padding(.leading, isFull ? 0 : isPinned ? TabStrip.wide : TabStrip.narrow)
+                    .ignoresSafeArea(.container, edges: isFull ? .all : [.bottom, .trailing])
+                    // The strip moves smoothly over the page. The page itself changes width in one step, because web pages stutter otherwise.
+                    .transaction { $0.animation = nil }
+                if isFloating && !isPinned && !isFull {
                     Color.black.opacity(0.38)
                         .ignoresSafeArea()
-                        .onTapGesture { slide(false) }
-                        .accessibilityLabel("Close tab list")
+                        .onTapGesture { setFloating(false) }
+                        .accessibilityLabel("Close tab names")
                         .accessibilityAddTraits(.isButton)
                         .transition(.opacity)
                         .zIndex(1)
-                    TabList(close: closeTabList, picked: { slide(false) })
-                        .frame(width: 296)
-                        .background(theme.side.ignoresSafeArea(.container, edges: [.bottom, .leading]))
-                        .shadow(color: .black.opacity(0.35), radius: 17, x: 10)
-                        .transition(.move(edge: .leading))
-                        // Without its own level, a view on its way out drops behind the page.
-                        .zIndex(2)
                 }
-                if isFull { handle.zIndex(3) }
+                if !isFull {
+                    TabStrip(isWide: isPinned || isFloating, toggle: toggleStrip, togglePin: togglePin, picked: { setFloating(false) })
+                        .background((isFloating ? theme.side : theme.bar).ignoresSafeArea(.container, edges: [.bottom, .leading]))
+                        .shadow(color: .black.opacity(isFloating ? 0.35 : 0), radius: 17, x: 10)
+                        .zIndex(2)
+                } else {
+                    handle.zIndex(3)
+                }
             }
         }
         .overlay(alignment: .topLeading) {
@@ -52,6 +47,15 @@ struct RootView: View {
                 ZStack(alignment: .topLeading) {
                     Color.clear.contentShape(Rectangle()).onTapGesture { showsWorkspaces = false }
                     WorkspaceMenu(isShown: $showsWorkspaces).padding(.leading, 12)
+                }
+                .padding(.top, 54)
+            }
+        }
+        .overlay(alignment: .topTrailing) {
+            if let panel = store.panel, !isFull {
+                ZStack(alignment: .topTrailing) {
+                    Color.clear.contentShape(Rectangle()).onTapGesture { store.panel = nil }
+                    PanelView(panel: panel).padding(.trailing, 12).padding(.bottom, 12)
                 }
                 .padding(.top, 54)
             }
@@ -64,27 +68,54 @@ struct RootView: View {
         // Web pages move themselves out of the keyboard's way.
         .ignoresSafeArea(.keyboard)
         .animation(.easeOut(duration: 0.18), value: store.notice)
-        // Once pinned, the floating copy is done. Otherwise both would animate at once on closing.
-        .onChange(of: isPinned) { if isPinned { showsTabList = false } }
+        .onChange(of: isPinned) { if isPinned { isFloating = false } }
+        .onChange(of: showsWorkspaces) { if showsWorkspaces { store.panel = nil } }
         .statusBarHidden(isFull || store.state.hidesStatusBar == true)
-        .task { store.start() }
+        .task {
+            store.start()
+            showForScreenshot()
+        }
         .sheet(item: $store.editor) { editor in
             EditorSheet(editor: editor).environmentObject(store)
         }
     }
 
-    private func slide(_ isOpen: Bool) {
-        withAnimation(.easeOut(duration: 0.18)) { showsTabList = isOpen }
+    private func setFloating(_ on: Bool) {
+        guard on != isFloating else { return }
+        withAnimation(.easeOut(duration: 0.2)) { isFloating = on }
     }
 
-    /// The floating list slides away. The pinned one switches at once, because web pages stutter when their width is animated.
-    private func closeTabList() {
-        if isPinned { store.setTabListPinned(false) } else { slide(false) }
+    private func toggleStrip() {
+        withAnimation(.easeOut(duration: 0.2)) {
+            if isPinned {
+                store.setTabListPinned(false)
+                isFloating = false
+            } else {
+                isFloating.toggle()
+            }
+        }
+    }
+
+    private func togglePin() {
+        withAnimation(.easeOut(duration: 0.2)) {
+            isFloating = isPinned
+            store.setTabListPinned(!isPinned)
+        }
+    }
+
+    /// Tests/launch.sh uses this to get a picture of things that need a tap.
+    private func showForScreenshot() {
+        switch ProcessInfo.processInfo.environment["LINDERO_SHOW"] {
+        case "tabs": isFloating = true
+        case "history": store.panel = .history
+        case "settings": store.editor = .settings
+        default: break
+        }
     }
 
     /// Brings everything back after "hide everything but the page".
     private var handle: some View {
-        Button { isFull = false } label: {
+        Button { store.isPageOnly = false } label: {
             Image(systemName: "chevron.right")
                 .font(.system(size: 14, weight: .bold))
                 .frame(width: 24, height: 84)
