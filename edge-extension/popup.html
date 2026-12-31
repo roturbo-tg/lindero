@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Lindero for Edge</title>
+<style>
+  :root { color-scheme: dark; }
+  body { width: 340px; margin: 0; padding: 18px; box-sizing: border-box; background: #20283a; color: #f1f4f6; font: 15px/1.45 "Segoe UI", system-ui, sans-serif; }
+  h1 { font-size: 19px; font-weight: 600; margin: 0 0 4px; }
+  p { margin: 0 0 14px; color: #b9c2cf; }
+  label { display: block; margin-bottom: 6px; }
+  input { width: 100%; box-sizing: border-box; padding: 9px 11px; font: inherit; color: inherit; background: #2f3b54; border: 1px solid #55627d; border-radius: 8px; }
+  button { font: inherit; border: 0; border-radius: 8px; padding: 9px 14px; cursor: pointer; }
+  .main { width: 100%; margin-top: 10px; background: #ffc56b; color: #14181f; font-weight: 600; }
+  .plain { background: transparent; color: #cfe0ff; padding: 6px 4px; text-decoration: underline; }
+  button:disabled { opacity: .45; cursor: default; }
+  :focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+  ul { list-style: none; margin: 18px 0 0; padding: 0; }
+  li { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 0; border-top: 1px solid #3a475f; }
+  small { display: block; color: #b9c2cf; }
+  footer { margin-top: 12px; border-top: 1px solid #3a475f; padding-top: 8px; }
+  #message { min-height: 1.45em; margin: 10px 0 0; color: #ffd89a; }
+</style>
+</head>
+<body>
+<h1>Save this workspace</h1>
+<p id="count"></p>
+<form id="form">
+  <label for="name">Name it the way it's called in Lindero</label>
+  <input id="name" autocomplete="off" required>
+  <button class="main">Keep this workspace</button>
+</form>
+<p id="message" role="status"></p>
+<ul id="kept"></ul>
+<button class="main" id="save" disabled>Save the file for the iPad</button>
+<footer><button class="plain" id="log">Save the test log</button></footer>
+<script src="popup.js"></script>
+</body>
+</html>

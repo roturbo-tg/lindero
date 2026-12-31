@@ -28,14 +28,19 @@ jobs:
           name: Lindero-ipa
           path: build/Lindero.ipa
           if-no-files-found: error
-  launch:
+  simulator:
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [launch, extensions]
+    name: ${{ matrix.check }}
     # Starts the app on a simulated iPad, to catch a crash at launch before anyone installs it.
     runs-on: macos-15-intel
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - run: ./build.sh sim
-      - run: Tests/launch.sh
+      - run: Tests/${{ matrix.check }}.sh
       - name: Small copies of the screenshots, for reading in the log
         if: always()
         run: |
@@ -46,11 +51,11 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: Lindero-screenshots
+          name: Lindero-screenshots-${{ matrix.check }}
           path: build/shots
   release:
-    # Publishes the version in ios/Info.plist once it has notes in releases/<version>.md, and only after both jobs above pass.
-    needs: [ipa, launch]
+    # Publishes the version in ios/Info.plist once it has notes in releases/<version>.md, and only after all jobs above pass.
+    needs: [ipa, simulator]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

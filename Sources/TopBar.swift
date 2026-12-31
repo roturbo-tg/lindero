@@ -19,8 +19,8 @@ struct TopBar: View {
         let pinned = store.state.workspaces.filter(\.isPinned)
         let room = width - CGFloat(pinned.count + 1) * 44 - 5 * 48 - 220
         let fitting = max(0, Int(room / 48))
-        let items = store.state.bar.prefix(fitting)
-        let buttons = extensions.items.filter { $0.isPinned && $0.isOn }.prefix(fitting - items.count)
+        let buttons = extensions.items.filter { $0.isPinned && $0.isOn }.prefix(fitting)
+        let items = store.state.bar.prefix(fitting - buttons.count)
         return HStack(spacing: 4) {
             HStack(spacing: 0) {
                 IconButton(symbol: "square.on.square", label: "All workspaces") { showsWorkspaces.toggle() }
