@@ -15,10 +15,25 @@ struct PanelView: View {
             }
         }
         .frame(width: 400)
-        .frame(maxHeight: 620)
         .background(store.theme.menu, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .shadow(color: .black.opacity(0.45), radius: 22, y: 14)
+        // Last, so the panel itself is only as tall as what's in it.
+        .frame(maxHeight: 620, alignment: .top)
+    }
+}
+
+/// A short list takes the height it needs. A long one scrolls.
+private struct PanelList<Content: View>: View {
+    let count: Int
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        if count <= 7 {
+            VStack(alignment: .leading, spacing: 0) { content }.padding(.bottom, 8)
+        } else {
+            ScrollView { LazyVStack(alignment: .leading, spacing: 0) { content }.padding(.bottom, 8) }
+        }
     }
 }
 
@@ -90,13 +105,10 @@ private struct FavoritesPanel: View {
             if favorites.isEmpty {
                 EmptyNote(text: "Tap the star in the address bar to keep a page here.")
             } else {
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        ForEach(favorites) { item in
-                            LinkRow(title: item.title, url: item.url) { store.removeFavorite(item.id) }
-                        }
+                PanelList(count: favorites.count) {
+                    ForEach(favorites) { item in
+                        LinkRow(title: item.title, url: item.url) { store.removeFavorite(item.id) }
                     }
-                    .padding(.bottom, 8)
                 }
             }
         }
@@ -152,18 +164,15 @@ private struct HistoryPanel: View {
             if days.isEmpty {
                 EmptyNote(text: search.isEmpty ? "Pages you visit will be listed here." : "Nothing found.")
             } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(days) { day in
-                            Text(day.id, format: .dateTime.weekday(.wide).month().day())
-                                .font(.system(size: 14, weight: .semibold)).foregroundStyle(store.theme.muted)
-                                .padding(.horizontal, 18).padding(.top, 12).padding(.bottom, 4)
-                            ForEach(day.visits) { visit in
-                                LinkRow(title: visit.title, url: visit.url, time: visit.date) { store.removeVisit(visit.id) }
-                            }
+                PanelList(count: days.reduce(0) { $0 + $1.visits.count + 1 }) {
+                    ForEach(days) { day in
+                        Text(day.id, format: .dateTime.weekday(.wide).month().day())
+                            .font(.system(size: 14, weight: .semibold)).foregroundStyle(store.theme.muted)
+                            .padding(.horizontal, 18).padding(.top, 12).padding(.bottom, 4)
+                        ForEach(day.visits) { visit in
+                            LinkRow(title: visit.title, url: visit.url, time: visit.date) { store.removeVisit(visit.id) }
                         }
                     }
-                    .padding(.bottom, 8)
                 }
             }
         }
@@ -181,22 +190,19 @@ private struct DownloadsPanel: View {
             if downloads.running.isEmpty && downloads.files.isEmpty {
                 EmptyNote(text: "Files you download will be listed here.")
             } else {
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        ForEach(downloads.running) { item in
-                            HStack(spacing: 12) {
-                                VStack(alignment: .leading, spacing: 6) {
-                                    Text(item.file.lastPathComponent).lineLimit(1)
-                                    ProgressView(item.download.progress).labelsHidden()
-                                }
-                                IconButton(symbol: "xmark", label: "Cancel \(item.file.lastPathComponent)", size: 14) { downloads.cancel(item) }
+                PanelList(count: downloads.running.count + downloads.files.count) {
+                    ForEach(downloads.running) { item in
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(item.file.lastPathComponent).lineLimit(1)
+                                ProgressView(item.download.progress).labelsHidden()
                             }
-                            .padding(.leading, 18).padding(.trailing, 6)
-                            .frame(minHeight: 60)
+                            IconButton(symbol: "xmark", label: "Cancel \(item.file.lastPathComponent)", size: 14) { downloads.cancel(item) }
                         }
-                        ForEach(downloads.files, id: \.self, content: row)
+                        .padding(.leading, 18).padding(.trailing, 6)
+                        .frame(minHeight: 60)
                     }
-                    .padding(.bottom, 8)
+                    ForEach(downloads.files, id: \.self, content: row)
                 }
             }
         }

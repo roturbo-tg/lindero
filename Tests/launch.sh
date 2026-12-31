@@ -53,7 +53,7 @@ done
 
 # Things that need a tap, with the tab strip starting as icons.
 shot=5
-for view in icons tabs history settings; do
+for view in tabs history favorites downloads; do
     xcrun simctl terminate "$device" $id
     sed -e 's/"isTabListPinned":true/"isTabListPinned":false/' Tests/state.json > "$folder/state.json"
     SIMCTL_CHILD_LINDERO_SHOW=$view xcrun simctl launch "$device" $id

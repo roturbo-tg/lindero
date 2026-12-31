@@ -112,6 +112,8 @@ struct RootView: View {
         switch ProcessInfo.processInfo.environment["LINDERO_SHOW"] {
         case "tabs": isFloating = true
         case "history": store.panel = .history
+        case "downloads": store.panel = .downloads
+        case "favorites": store.panel = .favorites
         case "settings": store.editor = .settings
         default: break
         }
