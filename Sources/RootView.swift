@@ -34,8 +34,12 @@ struct RootView: View {
                 }
                 if !isFull {
                     TabStrip(isWide: isPinned || isFloating, toggle: toggleStrip, togglePin: togglePin, picked: { setFloating(false) })
-                        .background((isFloating ? theme.side : theme.bar).ignoresSafeArea(.container, edges: [.bottom, .leading]))
-                        .shadow(color: .black.opacity(isFloating ? 0.35 : 0), radius: 17, x: 10)
+                        // The shadow belongs to the background alone, or every label would cast one too.
+                        .background {
+                            (isFloating ? theme.side : theme.bar)
+                                .shadow(color: .black.opacity(isFloating ? 0.35 : 0), radius: 17, x: 10)
+                                .ignoresSafeArea(.container, edges: [.bottom, .leading])
+                        }
                         .zIndex(2)
                 } else {
                     handle.zIndex(3)
