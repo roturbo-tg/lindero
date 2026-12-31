@@ -114,6 +114,14 @@ struct RootView: View {
         case "tabs": isFloating = true
         case "extensions": store.panel = .extensions
         case "split": store.toggleSplit()
+        case "reload":
+            // Keeps loading the page again until an extension has finished getting ready.
+            Task {
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(15))
+                    store.activePage?.reload()
+                }
+            }
         case let name? where name.hasPrefix("install:"):
             // Adds extensions from the store, waits for them, then opens the last one's pop-up.
             Task {

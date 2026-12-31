@@ -29,13 +29,24 @@ run() { # name, seconds, what to add
     alive || { echo "Closed by itself: $1"; crashes; exit 1; }
 }
 
+weblog() { xcrun simctl spawn "$device" log show --last "$1" --style compact --predicate 'category == "Extensions" OR category == "ContentFilters" OR category == "ContentRuleLists"' 2> /dev/null | grep -viE "^Timestamp|getpwuid" | cut -c1-260 | tail -n 25 | sed 's/^/EXT   web: /'; }
+
 run nothing 30
 [ "$(title)" = "ADS LOADED" ] || { echo "The test page needs its ad script to load without a blocker"; exit 1; }
-run adblock-added 90 install:ddkjiahejlhfcafbddmgiahcphecmpfh
-added=$(title)
-run adblock-restarted 45
+run adblock-added 75 install:ddkjiahejlhfcafbddmgiahcphecmpfh
+weblog 3m
+# WebKit turns the block lists into its own format once, in the background. That takes minutes on these Macs.
+run adblock-waiting 5 reload
+waited=$SECONDS
+until [ "$(title)" = "ADS BLOCKED" ] || (( SECONDS - waited > 420 )); do sleep 5; done
+echo "EXT blocking after $((SECONDS - waited)) seconds: $(title)"
+weblog 8m
+data=$(xcrun simctl get_app_container "$device" $id data)
+find "$data/Library/WebKit" -type f -size +100k -exec ls -la {} + | awk '{print "EXT   file:", $5, $9, $10, $11}' | sed "s#$data##" | tail -n 12
+first=$(title)
+run adblock-restarted 60
 restarted=$(title)
-run 1password-added 90 install:aeblfdkhhhdcdjpifhhbdiojplfjncoa
+run 1password-added 80 install:aeblfdkhhhdcdjpifhhbdiojplfjncoa
 run 1password-restarted 45
-[ "$added" = "ADS BLOCKED" ] && [ "$restarted" = "ADS BLOCKED" ] || { echo "The ad blocker did not block"; exit 1; }
+[ "$first" = "ADS BLOCKED" ] && [ "$restarted" = "ADS BLOCKED" ] || { echo "The ad blocker did not block"; exit 1; }
 echo "Extension checks passed"
