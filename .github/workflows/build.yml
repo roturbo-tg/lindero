@@ -12,12 +12,8 @@ env:
   BUILD_NUMBER: ${{ github.run_number }}
 jobs:
   ipa:
-    # Either kind of Mac makes the same app; GitHub is sometimes short of one of them.
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, macos-15-intel]
-    runs-on: ${{ matrix.os }}
+    # The Intel Macs are the ones that are rarely short.
+    runs-on: macos-15-intel
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -29,12 +25,11 @@ jobs:
       - run: ./build.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: Lindero-ipa-${{ matrix.os }}
+          name: Lindero-ipa
           path: build/Lindero.ipa
           if-no-files-found: error
   launch:
     # Starts the app on a simulated iPad, to catch a crash at launch before anyone installs it.
-    # The Intel Macs are the ones that are rarely short.
     runs-on: macos-15-intel
     timeout-minutes: 40
     steps:
@@ -53,3 +48,40 @@ jobs:
         with:
           name: Lindero-screenshots
           path: build/shots
+  release:
+    # Publishes the version in ios/Info.plist once it has notes in releases/<version>.md, and only after both jobs above pass.
+    needs: [ipa, launch]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Is there something new to publish?
+        id: check
+        run: |
+          version=$(python3 -c "import plistlib; print(plistlib.load(open('ios/Info.plist', 'rb'))['CFBundleShortVersionString'])")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ ! -f "releases/$version.md" ]; then
+            echo "No notes for $version yet, nothing to publish"
+          elif gh release view "v$version" > /dev/null 2>&1; then
+            echo "$version is already published"
+          else
+            echo "publish=yes" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/download-artifact@v4
+        if: steps.check.outputs.publish == 'yes'
+        with:
+          name: Lindero-ipa
+      - name: Publish
+        if: steps.check.outputs.publish == 'yes'
+        env:
+          VERSION: ${{ steps.check.outputs.version }}
+        run: |
+          mkdir previous
+          gh release download --pattern source.json --dir previous || echo "First release"
+          python3 releases/make_source.py "$GH_REPO" "$VERSION" "$BUILD_NUMBER" Lindero.ipa "releases/$VERSION.md" previous/source.json
+          gh release create "v$VERSION" Lindero.ipa source.json --target "$GITHUB_SHA" --title "Lindero $VERSION" --notes-file "releases/$VERSION.md" --latest

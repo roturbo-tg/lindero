@@ -4,9 +4,18 @@ Desktop-style iPad browser with vertical tabs, tab groups and workspaces.
 
 A native SwiftUI app on Apple's own web engine (WebKit), for iPadOS 17 and later. Tabs, groups and workspaces are saved on the iPad.
 
+## Installing
+
+Add this source in LiveContainer, SideStore or AltStore, then install Lindero from it:
+
+```
+https://github.com/roturbo-tg/lindero/releases/latest/download/source.json
+```
+
 ## Building
 
 Every push to `main` builds an unsigned `Lindero.ipa` with GitHub Actions (see the run's artifacts). On a Mac with Xcode, `./build.sh` does the same. The IPA has to be signed by whatever installs it.
 
 - `Sources/Model.swift` holds the rules for tabs, groups and workspaces; `Tests/main.swift` checks them.
 - `Tests/launch.sh` opens the app on a simulated iPad.
+- To publish a version, set its number in `ios/Info.plist` and add its notes as `releases/<version>.md`.
