@@ -24,14 +24,14 @@ run() { # name, seconds, what to add
     sleep "$2"
     xcrun simctl io "$device" screenshot "build/shots/$shot-$1.png"
     shot=$((shot + 1))
-    echo "EXT $1: page says $(title)"
-    [ ! -f "$folder/Extensions/log.txt" ] || { sed 's/^/EXT   /' "$folder/Extensions/log.txt" | cut -c1-300; rm "$folder/Extensions/log.txt"; }
+    echo "EXT $1: $(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["workspaces"][0]["tabs"][0]["title"])' "$folder/state.json")"
+    [ ! -f "$folder/Extensions/log.txt" ] || { sed 's/^/EXT   /' "$folder/Extensions/log.txt" | cut -c1-900; rm "$folder/Extensions/log.txt"; }
     alive || { echo "Closed by itself: $1"; crashes; exit 1; }
 }
 
 run nothing 30
 [ "$(title)" = "ADS LOADED" ] || { echo "The test page needs its ad script to load without a blocker"; exit 1; }
-run adblock-added 75 install:ddkjiahejlhfcafbddmgiahcphecmpfh
+run adblock-added 90 install:ddkjiahejlhfcafbddmgiahcphecmpfh
 added=$(title)
 run adblock-restarted 45
 restarted=$(title)

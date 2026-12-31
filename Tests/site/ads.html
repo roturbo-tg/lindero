@@ -1,5 +1,22 @@
 <!doctype html><meta name="viewport" content="width=device-width"><title>CHECKING</title>
 <body style="font:20px system-ui;padding:40px"><h1>Ad test</h1><p id="p">Checking…</p>
 <form><input type="email" autocomplete="username" placeholder="Email"> <input type="password" autocomplete="current-password" placeholder="Password"></form>
-<script>function say(t){document.title=t;document.getElementById('p').textContent=t}</script>
-<script src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js" onload="say('ADS LOADED')" onerror="say('ADS BLOCKED')"></script>
+<script>
+// Ad scripts that blockers stop outright. Google's own is often replaced by a harmless stand-in, which counts as loaded.
+const urls = { criteo: 'https://static.criteo.net/js/ld/publishertag.js', adnxs: 'https://acdn.adnxs.com/ast/ast.js', control: 'https://cdnjs.cloudflare.com/ajax/libs/jquery/3.7.1/jquery.min.js' };
+const result = {};
+for (const [name, url] of Object.entries(urls)) {
+  const s = document.createElement('script');
+  s.src = url;
+  s.onload = () => done(name, true);
+  s.onerror = () => done(name, false);
+  document.body.append(s);
+}
+function done(name, loaded) {
+  result[name] = loaded;
+  if (Object.keys(result).length < 3) return;
+  const ads = result.criteo || result.adnxs;
+  document.title = (!result.control ? 'NO INTERNET' : ads ? 'ADS LOADED' : 'ADS BLOCKED') + ' ' + Object.entries(result).map(([k, v]) => k + '=' + (v ? 'loaded' : 'stopped')).join(' ');
+  document.getElementById('p').textContent = document.title;
+}
+</script>

@@ -122,7 +122,7 @@ struct RootView: View {
                 try? await Task.sleep(for: .seconds(20))
                 if let last = Extensions.shared.items.last { Extensions.shared.run(last) }
                 try? await Task.sleep(for: .seconds(15))
-                Extensions.shared.logState()
+                await Extensions.shared.logState()
             }
         case "history": store.panel = .history
         case "downloads": store.panel = .downloads

@@ -75,7 +75,8 @@ final class Extensions: NSObject, ObservableObject {
             try controller.load(context)
             contexts[item.id] = context
             problems[item.id] = nil
-            log("Loaded \(item.name) \(item.version)", errors: found.errors)
+            // Only how many: reading the texts of these crashed with 1Password (iPadOS 18.5 simulator, 2026-12-31).
+            log("Loaded \(item.name) \(item.version), \(found.errors.count) warnings")
         } catch {
             problems[item.id] = error.localizedDescription
             log("Couldn't load \(item.name)", errors: [error])
@@ -99,8 +100,28 @@ final class Extensions: NSObject, ObservableObject {
         try? (String(old.suffix(20000)) + lines.joined(separator: "\n") + "\n").write(to: file, atomically: true, encoding: .utf8)
     }
 
-    func logState() {
-        for (id, context) in contexts { log("State of \(id): loaded \(context.isLoaded)", errors: context.errors) }
+    /// For Tests/extensions.sh: asks each extension, from one of its own pages, what it has running.
+    func logState() async {
+        for (id, context) in contexts {
+            guard let configuration = context.webViewConfiguration else { continue }
+            let page = WKWebView(frame: .zero, configuration: configuration)
+            page.load(URLRequest(url: context.baseURL.appendingPathComponent("manifest.json")))
+            try? await Task.sleep(for: .seconds(3))
+            let script = """
+            const rules = browser.declarativeNetRequest;
+            return JSON.stringify({
+              rulesets: rules ? await rules.getEnabledRulesets() : null,
+              dynamic: rules ? (await rules.getDynamicRules()).length : null,
+              apis: Object.keys(browser).join(' ')
+            });
+            """
+            do {
+                let answer = try await page.callAsyncJavaScript(script, contentWorld: .page)
+                log("State of \(id): \(context.errors.count) errors, \(answer as? String ?? "no answer")")
+            } catch {
+                log("State of \(id): \(context.errors.count) errors, couldn't ask", errors: [error])
+            }
+        }
     }
 
     // MARK: Adding and removing
