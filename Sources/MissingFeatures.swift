@@ -30,13 +30,47 @@ enum MissingFeatures {
         }
         guard let changed = try? JSONSerialization.data(withJSONObject: manifest) else { return data }
         zip.write("manifest.json", changed)
-        zip.write(file, Data(script.utf8))
+        zip.write(file, Data((isWatching ? watch + script : script).utf8))
         for name in zip.names where name.hasSuffix(".html") {
             guard let page = zip.read(name), let text = String(data: page, encoding: .utf8) else { continue }
             zip.write(name, Data(withScript(text).utf8))
         }
         return zip.data
     }
+
+    /// Only for Tests/extensions.sh: the extension then writes down its own errors, which can't be read from outside.
+    private static let isWatching = ProcessInfo.processInfo.environment["LINDERO_SHOW"]?.hasPrefix("install:") == true
+
+    private static let watch = """
+    (() => {
+      const api = globalThis.browser ?? globalThis.chrome, lines = [], start = Date.now();
+      const place = 'linderoLog ' + (globalThis.document ? location.pathname : 'worker');
+      const note = (kind, what) => {
+        if (lines.length > 60) return;
+        lines.push(((Date.now() - start) / 1000).toFixed(1) + ' ' + kind + ': ' + String(what?.stack ? what + ' ' + what.stack : typeof what == 'object' ? JSON.stringify(what) : what).slice(0, 300));
+        api.storage.local.set({ [place]: lines });
+      };
+      addEventListener('error', event => note('error', event.error ?? event.message));
+      addEventListener('unhandledrejection', event => note('rejection', event.reason));
+      for (const kind of ['error', 'warn', 'info', 'log']) {
+        const old = console[kind];
+        console[kind] = (...all) => { for (const one of all) note(kind, one); old.apply(console, all); };
+      }
+      note('start', navigator.userAgent);
+      api.runtime.onMessage.addListener(message => { note('got', message?.name ?? message); });
+      api.runtime.onConnect.addListener(port => note('port', port.name));
+      const send = api.runtime.sendMessage;
+      try {
+        api.runtime.sendMessage = (...all) => {
+          const name = all[0]?.name ?? JSON.stringify(all[0])?.slice(0, 80), answer = send.apply(api.runtime, all);
+          note('sent', name);
+          answer?.then?.(back => note('answer to ' + name, back), error => note('no answer to ' + name, error));
+          return answer;
+        };
+      } catch (error) { note('watch', error); }
+    })();
+
+    """
 
     /// The page with the stand-ins loaded before its own scripts.
     static func withScript(_ page: String) -> String {

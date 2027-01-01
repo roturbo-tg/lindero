@@ -25,7 +25,7 @@ run() { # name, seconds, what to add
     xcrun simctl io "$device" screenshot "build/shots/$shot-$1.png"
     shot=$((shot + 1))
     echo "EXT $1: $(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["workspaces"][0]["tabs"][0]["title"])' "$folder/state.json")"
-    [ ! -f "$folder/Extensions/log.txt" ] || { sed 's/^/EXT   /' "$folder/Extensions/log.txt" | cut -c1-5000; rm "$folder/Extensions/log.txt"; }
+    [ ! -f "$folder/Extensions/log.txt" ] || { sed 's/^/EXT   /' "$folder/Extensions/log.txt" | cut -c1-900; rm "$folder/Extensions/log.txt"; }
     alive || { echo "Closed by itself: $1"; crashes; exit 1; }
 }
 

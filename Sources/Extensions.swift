@@ -153,6 +153,10 @@ final class Extensions: NSObject, ObservableObject {
             const rules = browser.declarativeNetRequest;
             return JSON.stringify({ rulesets: rules ? await rules.getEnabledRulesets() : null, apis: Object.keys(browser).join(' ') });
             """)
+            await ask(context, page: "manifest.json", """
+            const all = await browser.storage.local.get(null);
+            return 'own log: ' + Object.entries(all).filter(([name]) => name.startsWith('linderoLog')).map(([name, lines]) => name + '\\n' + lines.join('\\n')).join('\\n');
+            """)
             if let popup {
                 await ask(context, page: popup, "return 'pop-up: ' + document.body.innerText.slice(0, 200) + ' | ' + window.problems.join(' | ')", after: 12)
             }
