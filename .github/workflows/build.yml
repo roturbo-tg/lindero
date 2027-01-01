@@ -42,6 +42,8 @@ jobs:
       - uses: actions/checkout@v4
       - run: ./build.sh sim
       - run: Tests/${{ matrix.check }}.sh
+        # Simulators sometimes hang. Stopping here, and not at the job's own limit, keeps the log.
+        timeout-minutes: 22
       - name: Small copies of the screenshots, for reading in the log
         if: always()
         run: |
