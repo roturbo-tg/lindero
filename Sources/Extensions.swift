@@ -160,11 +160,10 @@ final class Extensions: NSObject, ObservableObject {
             if let popup {
                 await ask(context, page: popup, "return 'pop-up: ' + document.body.innerText.slice(0, 200) + ' | ' + window.problems.join(' | ')", after: 12)
             }
-            if let script = background?["service_worker"] as? String {
+            if id == Self.adBlockerID {
                 await ask(context, page: "manifest.json", """
-                try { await import(new URL('/\(script)', location.href)) } catch (error) { window.problems.push('import: ' + error + ' ' + error.stack) }
-                await new Promise(done => setTimeout(done, 5000));
-                return 'background: ' + window.problems.join(' | ');
+                const late = new Promise(done => setTimeout(() => done('no answer'), 8000));
+                return 'background: ' + JSON.stringify(await Promise.race([late, browser.runtime.sendMessage({ what: 'getOptionsPageData' })])).slice(0, 300);
                 """)
             }
         }

@@ -1,35 +1,44 @@
 import Foundation
 
-/// Some extensions stop working when a browser feature they know from Chrome isn't there, even if they hardly need it.
-/// WebKit has no notifications for them, for example, and 1Password's background script ended right there. This gives
-/// such an extension stand-ins that do nothing. Its own code stays as it is.
+/// Makes extensions written for Chrome run on the iPad. Their own code stays as it is.
+///
+/// Chrome runs an extension's background script as a service worker. Here those never started, without any error
+/// (iPadOS 26.2 simulator, 2026-12-31), so the script runs in a hidden page instead, which WebKit supports as well.
+///
+/// Some extensions also stop when a browser feature they know from Chrome isn't there, even if they hardly need it.
+/// 1Password's background script ended at the missing notifications, for example. Those get stand-ins that do nothing.
 enum MissingFeatures {
     static let file = "lindero-missing.js"
-    static let background = "lindero-background.js"
-    /// Extensions that ask for none of these are left alone: others check what is there and have their own way around it.
+    static let workerFile = "lindero-worker.js"
+    /// Extensions that ask for none of these get no stand-ins: others check what is there and have their own way around it.
     private static let features: Set<String> = ["notifications", "idle", "management", "privacy", "downloads"]
 
-    /// The extension with the stand-ins added, or the same file if it doesn't need them.
+    /// The extension with what it needs added, or the same file if it needs nothing.
     static func filled(_ data: Data) -> Data {
         guard var zip = Zip(data), let text = zip.read("manifest.json"),
-              var manifest = try? JSONSerialization.jsonObject(with: text) as? [String: Any],
-              let permissions = manifest["permissions"] as? [Any],
-              !features.isDisjoint(with: permissions.compactMap { $0 as? String }) else { return data }
+              var manifest = try? JSONSerialization.jsonObject(with: text) as? [String: Any] else { return data }
+        let permissions = (manifest["permissions"] as? [Any] ?? []).compactMap { $0 as? String }
+        let needsFeatures = !features.isDisjoint(with: permissions)
+        var background = manifest["background"] as? [String: Any] ?? [:]
+        let worker = background["service_worker"] as? String
+        guard needsFeatures || worker != nil else { return data }
 
-        if var settings = manifest["background"] as? [String: Any] {
-            if let worker = settings["service_worker"] as? String {
-                let own = worker.hasPrefix("/") ? worker : "/" + worker
-                let script = settings["type"] as? String == "module"
-                    ? "import \"/\(file)\";\nimport \"\(own)\";\n" : "importScripts(\"/\(file)\", \"\(own)\");\n"
-                zip.write(background, Data(script.utf8))
-                settings["service_worker"] = background
-            } else if let scripts = settings["scripts"] as? [String] {
-                settings["scripts"] = [file] + scripts
-            }
-            manifest["background"] = settings
+        var scripts = background["scripts"] as? [String] ?? []
+        if let worker {
+            scripts = [workerFile, String(worker.drop { $0 == "/" || $0 == "." })]
+            background["service_worker"] = nil
+            background["preferred_environment"] = nil
+            zip.write(workerFile, Data(workerScript.utf8))
+        }
+        if needsFeatures, !scripts.isEmpty { scripts.insert(file, at: 0) }
+        if !scripts.isEmpty {
+            background["scripts"] = scripts
+            background["persistent"] = false
+            manifest["background"] = background
         }
         guard let changed = try? JSONSerialization.data(withJSONObject: manifest) else { return data }
         zip.write("manifest.json", changed)
+        guard needsFeatures else { return zip.data }
         zip.write(file, Data((isWatching ? watch + script : script).utf8))
         for name in zip.names where name.hasSuffix(".html") {
             guard let page = zip.read(name), let text = String(data: page, encoding: .utf8) else { continue }
@@ -37,6 +46,19 @@ enum MissingFeatures {
         }
         return zip.data
     }
+
+    /// What a service worker has and a page doesn't.
+    static let workerScript = """
+    // Added by Lindero: this script expects to be a service worker, but runs in a page.
+    (() => {
+      const api = globalThis.browser ?? globalThis.chrome;
+      const add = (name, value) => { if (globalThis[name] === undefined) globalThis[name] = value; };
+      add('clients', { matchAll: async () => [], get: async () => undefined, claim: async () => {}, openWindow: async url => { await api?.tabs?.create({ url }); return null; } });
+      add('skipWaiting', async () => {});
+      add('registration', { scope: location.origin + '/', active: null, showNotification: async () => {}, getNotifications: async () => [] });
+    })();
+
+    """
 
     /// Only for Tests/extensions.sh: the extension then writes down its own errors, which can't be read from outside.
     private static let isWatching = ProcessInfo.processInfo.environment["LINDERO_SHOW"]?.hasPrefix("install:") == true

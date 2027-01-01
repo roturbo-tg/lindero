@@ -165,8 +165,15 @@ let filledData = MissingFeatures.filled(sample)
 try! filledData.write(to: URL(fileURLWithPath: "build/filled.zip"))
 let filled = Zip(filledData)!
 let manifest = try! JSONSerialization.jsonObject(with: filled.read("manifest.json")!) as! [String: Any]
-check((manifest["background"] as? [String: String]) == ["service_worker": "lindero-background.js", "type": "module"], "background script")
-check(filled.read("lindero-background.js") == Data("import \"/lindero-missing.js\";\nimport \"/app/background.js\";\n".utf8), "own script after the stand-ins")
+let background = manifest["background"] as! [String: Any]
+check(background["scripts"] as? [String] == ["lindero-missing.js", "lindero-worker.js", "app/background.js"], "own script after the additions")
+check(background["service_worker"] == nil && background["type"] as? String == "module", "page instead of a service worker")
+var plain = Zip(sample)!
+plain.write("manifest.json", Data(#"{"manifest_version":3,"name":"Plain","version":"1","background":{"service_worker":"/app/background.js"}}"#.utf8))
+let plainFilled = Zip(MissingFeatures.filled(plain.data))!
+check(plainFilled.names.contains("lindero-worker.js") && !plainFilled.names.contains("lindero-missing.js"), "no stand-ins unless needed")
+plain.write("manifest.json", Data(#"{"manifest_version":3,"name":"Plain","version":"1"}"#.utf8))
+check(MissingFeatures.filled(plain.data) == plain.data, "nothing to change")
 check(String(decoding: filled.read("popup.html")!, as: UTF8.self).contains("<head><script src=\"/lindero-missing.js\"></script>"), "script in pages")
 check(MissingFeatures.withScript("<!DOCTYPE html><p>x") == "<!DOCTYPE html><script src=\"/lindero-missing.js\"></script><p>x", "page without a head")
 check(MissingFeatures.filled(zipBytes) == zipBytes, "unreadable zip stays as it is")

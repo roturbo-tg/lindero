@@ -17,6 +17,7 @@ shot=20
 # The page's title says whether its ad script got through.
 title() { local saved; saved=$(cat "$folder/state.json"); for t in "ADS LOADED" "ADS BLOCKED" CHECKING; do [[ $saved != *"$t"* ]] || { echo "$t"; return; }; done; echo none; }
 
+runs=
 run() { # name, seconds, what to add
     xcrun simctl terminate "$device" $id 2> /dev/null || true
     sed -e 's/"isTabListPinned":true/"isTabListPinned":false/' -e "s#https://example.com/#$site#" Tests/state.json > "$folder/state.json"
@@ -25,6 +26,7 @@ run() { # name, seconds, what to add
     xcrun simctl io "$device" screenshot "build/shots/$shot-$1.png"
     shot=$((shot + 1))
     echo "EXT $1: $(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["workspaces"][0]["tabs"][0]["title"])' "$folder/state.json")"
+    if grep -q 'background: {' "$folder/Extensions/log.txt" 2> /dev/null; then runs=1; fi
     [ ! -f "$folder/Extensions/log.txt" ] || { sed 's/^/EXT   /' "$folder/Extensions/log.txt" | cut -c1-900; rm "$folder/Extensions/log.txt"; }
     alive || { echo "Closed by itself: $1"; crashes; exit 1; }
 }
@@ -49,4 +51,5 @@ restarted=$(title)
 run 1password-added 125 install:aeblfdkhhhdcdjpifhhbdiojplfjncoa
 run 1password-restarted 45
 [ "$first" = "ADS BLOCKED" ] && [ "$restarted" = "ADS BLOCKED" ] || { echo "The ad blocker did not block"; exit 1; }
+[ -n "$runs" ] || { echo "The ad blocker's background script does not answer"; exit 1; }
 echo "Extension checks passed"
