@@ -34,6 +34,9 @@ run() { # name, seconds, what to add
 weblog() { xcrun simctl spawn "$device" log show --last "$1" --style compact --predicate 'subsystem == "com.apple.WebKit" AND (category == "Extensions" OR category == "ContentFilters")' 2> /dev/null | grep -viE "^Timestamp|getpwuid" | cut -c1-260 | tail -n 25 | sed 's/^/EXT   web: /' || true; }
 
 run nothing 30
+# The first page can take a minute or two on a busy Mac.
+waited=$SECONDS
+until [[ "$(title)" = ADS* ]] || (( SECONDS - waited > 180 )); do sleep 5; done
 [ "$(title)" = "ADS LOADED" ] || { echo "The test page needs its ad script to load without a blocker"; exit 1; }
 run adblock-added 75 install:ddkjiahejlhfcafbddmgiahcphecmpfh
 weblog 3m
@@ -47,6 +50,8 @@ data=$(xcrun simctl get_app_container "$device" $id data)
 find "$data/Library/WebKit" -type f -size +100k -exec ls -la {} + | awk '{print "EXT   file:", $5, $9, $10, $11}' | sed "s#$data##" | tail -n 12
 first=$(title)
 run adblock-restarted 60
+waited=$SECONDS
+until [[ "$(title)" = ADS* ]] || (( SECONDS - waited > 120 )); do sleep 5; done
 restarted=$(title)
 run 1password-added 125 install:aeblfdkhhhdcdjpifhhbdiojplfjncoa
 run 1password-restarted 45
