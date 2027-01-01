@@ -38,7 +38,7 @@ weblog 3m
 # WebKit turns the block lists into its own format once, in the background. That takes minutes on these Macs.
 run adblock-waiting 5 reload
 waited=$SECONDS
-until [ "$(title)" = "ADS BLOCKED" ] || (( SECONDS - waited > 420 )); do sleep 5; done
+until [ "$(title)" = "ADS BLOCKED" ] || (( SECONDS - waited > 300 )); do sleep 5; done
 echo "EXT blocking after $((SECONDS - waited)) seconds: $(title)"
 weblog 8m
 data=$(xcrun simctl get_app_container "$device" $id data)

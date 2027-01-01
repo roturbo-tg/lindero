@@ -1,6 +1,8 @@
 # Shared by the checks that run the app on a simulated iPad. Sourced from the repo folder.
 id=app.lindero.browser
-device=$(xcrun simctl list devices available | grep -E 'iPad' | grep -oE '[0-9A-F-]{36}' | head -n 1)
+# The newest system installed, because that is closest to what people use. The list goes from old to new.
+xcrun simctl list devices available | grep -E '^--|iPad' | sed 's/^/EXT sim: /'
+device=$(xcrun simctl list devices available | awk '/^-- iOS/ {on=1} /^-- [^i]/ {on=0} on && /iPad/' | grep -oE '[0-9A-F-]{36}' | tail -n 1)
 echo "Simulator: $device"
 xcrun simctl bootstatus "$device" -b
 xcrun simctl install "$device" build/sim/Lindero.app
