@@ -150,5 +150,26 @@ check(ChromeStore.zip(in: Data("Cr24".utf8) + Data([3, 0, 0, 0, 5, 0, 0, 0, 1, 2
 check(ChromeStore.zip(in: Data("Cr24".utf8) + Data([3, 0, 0, 0, 255, 255, 255, 255, 1, 2, 3, 4, 5, 6])) == nil, "broken length")
 check(ChromeStore.zip(in: Data("<html>not found</html>".utf8)) == nil, "not an extension")
 
+// Zip files, and stand-ins for what WebKit doesn't have
+let sample = try! Data(contentsOf: URL(fileURLWithPath: "Tests/extension.zip"))
+check(Zip(Data("no zip".utf8)) == nil, "not a zip")
+var archive = Zip(sample)!
+check(archive.names.sorted() == ["app/background.js", "manifest.json", "popup.html"], "zip list \(archive.names)")
+check(archive.read("app/background.js").map { String(decoding: $0, as: UTF8.self) }?.hasPrefix("// background") == true, "packed file")
+archive.write("popup.html", Data("new".utf8))
+archive.write("more.txt", Data("more".utf8))
+let again = Zip(archive.data)!
+check(again.read("popup.html") == Data("new".utf8) && again.read("more.txt") == Data("more".utf8), "changed zip")
+check(again.read("manifest.json") == archive.read("manifest.json") && again.names.count == 4, "the rest stays")
+let filledData = MissingFeatures.filled(sample)
+try! filledData.write(to: URL(fileURLWithPath: "build/filled.zip"))
+let filled = Zip(filledData)!
+let manifest = try! JSONSerialization.jsonObject(with: filled.read("manifest.json")!) as! [String: Any]
+check((manifest["background"] as? [String: String]) == ["service_worker": "lindero-background.js", "type": "module"], "background script")
+check(filled.read("lindero-background.js") == Data("import \"/lindero-missing.js\";\nimport \"/app/background.js\";\n".utf8), "own script after the stand-ins")
+check(String(decoding: filled.read("popup.html")!, as: UTF8.self).contains("<head><script src=\"/lindero-missing.js\"></script>"), "script in pages")
+check(MissingFeatures.withScript("<!DOCTYPE html><p>x") == "<!DOCTYPE html><script src=\"/lindero-missing.js\"></script><p>x", "page without a head")
+check(MissingFeatures.filled(zipBytes) == zipBytes, "unreadable zip stays as it is")
+
 print(failures == 0 ? "All checks passed" : "\(failures) checks failed")
 exit(failures == 0 ? 0 : 1)

@@ -46,6 +46,7 @@ find "$data/Library/WebKit" -type f -size +100k -exec ls -la {} + | awk '{print 
 first=$(title)
 run adblock-restarted 60
 restarted=$(title)
+run adblock-first-page 40 reload
 run 1password-added 125 install:aeblfdkhhhdcdjpifhhbdiojplfjncoa
 run 1password-restarted 45
 [ "$first" = "ADS BLOCKED" ] && [ "$restarted" = "ADS BLOCKED" ] || { echo "The ad blocker did not block"; exit 1; }

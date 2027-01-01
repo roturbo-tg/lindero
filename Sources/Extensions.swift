@@ -102,7 +102,7 @@ final class Extensions: NSObject, ObservableObject {
     private func save() { try? JSONEncoder().encode(items).write(to: list, options: .atomic) }
 
     /// Kept for finding out why an extension misbehaves, and read by Tests/launch.sh.
-    private func log(_ text: String, errors: [Error] = []) {
+    func log(_ text: String, errors: [Error] = []) {
         let file = folder.appendingPathComponent("log.txt")
         let old = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
         let lines = ["\(Date().formatted(.iso8601)) \(text)"] + errors.map { "    \($0.localizedDescription)" }
@@ -117,6 +117,7 @@ final class Extensions: NSObject, ObservableObject {
             let popup = (manifest["action"] as? [String: Any])?["default_popup"] as? String
             log("State of \(id): \(context.errors.count) errors, permissions \(manifest["permissions"] ?? "none"), background \(background ?? [:]), pop-up \(popup ?? "none")")
             await ask(context, page: "manifest.json", """
+            await import('/\(MissingFeatures.file)').catch(() => 0);
             const rules = browser.declarativeNetRequest;
             return JSON.stringify({ rulesets: rules ? await rules.getEnabledRulesets() : null, apis: Object.keys(browser).join(' ') });
             """)
@@ -125,7 +126,7 @@ final class Extensions: NSObject, ObservableObject {
             }
             if let script = background?["service_worker"] as? String {
                 await ask(context, page: "manifest.json", """
-                try { await import('/\(script)') } catch (error) { window.problems.push('import: ' + error + ' ' + error.stack) }
+                try { await import(new URL('/\(script)', location.href)) } catch (error) { window.problems.push('import: ' + error + ' ' + error.stack) }
                 await new Promise(done => setTimeout(done, 5000));
                 return 'background: ' + window.problems.join(' | ');
                 """)
@@ -187,7 +188,8 @@ final class Extensions: NSObject, ObservableObject {
     }
 
     private func add(_ data: Data, id: String, isFromStore: Bool, asks: Bool) async throws {
-        guard let zip = ChromeStore.zip(in: data) else { throw NotAnExtension() }
+        guard let original = ChromeStore.zip(in: data) else { throw NotAnExtension() }
+        let zip = await Task.detached { MissingFeatures.filled(original) }.value
         let trial = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".zip")
         try zip.write(to: trial)
         defer { try? FileManager.default.removeItem(at: trial) }

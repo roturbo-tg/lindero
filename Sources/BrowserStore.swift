@@ -75,10 +75,13 @@ final class BrowserStore: ObservableObject {
             let loading = Task { await Extensions.shared.loadAll() }
             let limit = Task {
                 try? await Task.sleep(for: .seconds(6))
+                guard !Task.isCancelled else { return }
+                Extensions.shared.log("The extensions are slow, so the first page opens without them")
                 if loaded.isEmpty { showActiveTab() }
             }
             await loading.value
             limit.cancel()
+            if !Extensions.shared.items.isEmpty { Extensions.shared.log("Extensions ready") }
             if loaded.isEmpty { showActiveTab() }
         }
     }

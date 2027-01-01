@@ -118,7 +118,8 @@ struct RootView: View {
             // Keeps loading the page again until an extension has finished getting ready.
             Task {
                 while !Task.isCancelled {
-                    try? await Task.sleep(for: .seconds(15))
+                    try? await Task.sleep(for: .seconds(6))
+                    Extensions.shared.log("Page says \(store.activePage?.webView.title ?? "nothing")")
                     store.activePage?.reload()
                 }
             }
