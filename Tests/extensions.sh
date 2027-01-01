@@ -29,7 +29,7 @@ run() { # name, seconds, what to add
     alive || { echo "Closed by itself: $1"; crashes; exit 1; }
 }
 
-weblog() { xcrun simctl spawn "$device" log show --last "$1" --style compact --predicate 'category == "Extensions" OR category == "ContentFilters" OR category == "ContentRuleLists"' 2> /dev/null | grep -viE "^Timestamp|getpwuid" | cut -c1-260 | tail -n 25 | sed 's/^/EXT   web: /'; }
+weblog() { xcrun simctl spawn "$device" log show --last "$1" --style compact --predicate 'category == "Extensions" OR category == "ContentFilters" OR category == "ContentRuleLists"' 2> /dev/null | grep -viE "^Timestamp|getpwuid" | cut -c1-260 | tail -n 25 | sed 's/^/EXT   web: /' || true; }
 
 run nothing 30
 [ "$(title)" = "ADS LOADED" ] || { echo "The test page needs its ad script to load without a blocker"; exit 1; }
