@@ -29,6 +29,7 @@ final class WebTab: NSObject, ObservableObject {
         let configuration = WKWebViewConfiguration()
         configuration.allowsInlineMediaPlayback = true
         configuration.webExtensionController = Extensions.shared.controller
+        configuration.userContentController = Extensions.shared.pageContent
         configuration.allowsPictureInPictureMediaPlayback = true
         configuration.preferences.isElementFullscreenEnabled = true
         configuration.defaultWebpagePreferences.preferredContentMode = .desktop

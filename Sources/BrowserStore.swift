@@ -74,7 +74,7 @@ final class BrowserStore: ObservableObject {
             // Ad blocking has to be in place before the first page. If an extension is slow, the page doesn't wait for it.
             let loading = Task { await Extensions.shared.loadAll() }
             let limit = Task {
-                try? await Task.sleep(for: .seconds(3))
+                try? await Task.sleep(for: .seconds(6))
                 if loaded.isEmpty { showActiveTab() }
             }
             await loading.value

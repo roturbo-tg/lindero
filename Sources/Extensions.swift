@@ -24,6 +24,11 @@ final class Extensions: NSObject, ObservableObject {
     static let adBlockerID = "ddkjiahejlhfcafbddmgiahcphecmpfh"
 
     let controller = WKWebExtensionController(configuration: .default())
+    /// Every tab uses this one. WebKit looks up the block lists again for each new one, and by then a page would
+    /// already have loaded its ads.
+    let pageContent = WKUserContentController()
+    /// Keeps the block lists attached to `pageContent` while no tab is open.
+    private var keeper: WKWebView?
     weak var store: BrowserStore?
     @Published private(set) var items: [Item] = []
     /// What went wrong with an extension, by ID.
@@ -53,6 +58,10 @@ final class Extensions: NSObject, ObservableObject {
     func loadAll() async {
         tellAboutTabs()
         for item in items where item.isOn { await load(item) }
+        // Made after the extensions have loaded, because then WebKit takes the block lists it prepared last time.
+        // Otherwise it goes through all of them first. It doesn't say when it's done, but it only has to open a file.
+        keeper = WKWebView(frame: .zero, configuration: WebTab.makeConfiguration())
+        if contexts.values.contains(where: { $0.webExtension.hasContentModificationRules }) { try? await Task.sleep(for: .milliseconds(400)) }
     }
 
     private func file(_ id: String) -> URL { folder.appendingPathComponent(id + ".zip") }
@@ -100,27 +109,47 @@ final class Extensions: NSObject, ObservableObject {
         try? (String(old.suffix(20000)) + lines.joined(separator: "\n") + "\n").write(to: file, atomically: true, encoding: .utf8)
     }
 
-    /// For Tests/extensions.sh: asks each extension, from one of its own pages, what it has running.
+    /// For Tests/extensions.sh: what each extension has running, and what goes wrong in its pop-up and its background script.
     func logState() async {
         for (id, context) in contexts {
-            guard let configuration = context.webViewConfiguration else { continue }
-            let page = WKWebView(frame: .zero, configuration: configuration)
-            page.load(URLRequest(url: context.baseURL.appendingPathComponent("manifest.json")))
-            try? await Task.sleep(for: .seconds(3))
-            let script = """
+            let manifest = context.webExtension.manifest
+            let background = manifest["background"] as? [String: Any]
+            let popup = (manifest["action"] as? [String: Any])?["default_popup"] as? String
+            log("State of \(id): \(context.errors.count) errors, permissions \(manifest["permissions"] ?? "none"), background \(background ?? [:]), pop-up \(popup ?? "none")")
+            await ask(context, page: "manifest.json", """
             const rules = browser.declarativeNetRequest;
-            return JSON.stringify({
-              rulesets: rules ? await rules.getEnabledRulesets() : null,
-              dynamic: rules ? (await rules.getDynamicRules()).length : null,
-              apis: Object.keys(browser).join(' ')
-            });
-            """
-            do {
-                let answer = try await page.callAsyncJavaScript(script, contentWorld: .page)
-                log("State of \(id): \(context.errors.count) errors, \(answer as? String ?? "no answer")")
-            } catch {
-                log("State of \(id): \(context.errors.count) errors, couldn't ask", errors: [error])
+            return JSON.stringify({ rulesets: rules ? await rules.getEnabledRulesets() : null, apis: Object.keys(browser).join(' ') });
+            """)
+            if let popup {
+                await ask(context, page: popup, "return 'pop-up: ' + document.body.innerText.slice(0, 200) + ' | ' + window.problems.join(' | ')", after: 12)
             }
+            if let script = background?["service_worker"] as? String {
+                await ask(context, page: "manifest.json", """
+                try { await import('/\(script)') } catch (error) { window.problems.push('import: ' + error + ' ' + error.stack) }
+                await new Promise(done => setTimeout(done, 5000));
+                return 'background: ' + window.problems.join(' | ');
+                """)
+            }
+        }
+    }
+
+    private func ask(_ context: WKWebExtensionContext, page path: String, _ script: String, after seconds: Int = 3) async {
+        guard let configuration = context.webViewConfiguration, let url = URL(string: path, relativeTo: context.baseURL) else { return }
+        let listen = """
+        window.problems = [];
+        const note = (kind, what) => window.problems.push(kind + ': ' + String(what && what.stack ? what + ' ' + what.stack : what).slice(0, 400));
+        addEventListener('error', event => note('error', event.error || event.message));
+        addEventListener('unhandledrejection', event => note('rejection', event.reason));
+        for (const kind of ['error', 'warn']) { console[kind] = (...all) => note(kind, all.map(one => one && one.stack ? one + ' ' + one.stack : typeof one == 'object' ? JSON.stringify(one) : one).join(' ')) }
+        """
+        configuration.userContentController.addUserScript(WKUserScript(source: listen, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        let page = WKWebView(frame: CGRect(x: 0, y: 0, width: 400, height: 500), configuration: configuration)
+        page.load(URLRequest(url: url.absoluteURL))
+        try? await Task.sleep(for: .seconds(seconds))
+        do {
+            log("    " + (try await page.callAsyncJavaScript(script, contentWorld: .page) as? String ?? "no answer"))
+        } catch {
+            log("    couldn't ask", errors: [error])
         }
     }
 

@@ -25,11 +25,11 @@ run() { # name, seconds, what to add
     xcrun simctl io "$device" screenshot "build/shots/$shot-$1.png"
     shot=$((shot + 1))
     echo "EXT $1: $(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["workspaces"][0]["tabs"][0]["title"])' "$folder/state.json")"
-    [ ! -f "$folder/Extensions/log.txt" ] || { sed 's/^/EXT   /' "$folder/Extensions/log.txt" | cut -c1-900; rm "$folder/Extensions/log.txt"; }
+    [ ! -f "$folder/Extensions/log.txt" ] || { sed 's/^/EXT   /' "$folder/Extensions/log.txt" | cut -c1-5000; rm "$folder/Extensions/log.txt"; }
     alive || { echo "Closed by itself: $1"; crashes; exit 1; }
 }
 
-weblog() { xcrun simctl spawn "$device" log show --last "$1" --style compact --predicate 'category == "Extensions" OR category == "ContentFilters" OR category == "ContentRuleLists"' 2> /dev/null | grep -viE "^Timestamp|getpwuid" | cut -c1-260 | tail -n 25 | sed 's/^/EXT   web: /' || true; }
+weblog() { xcrun simctl spawn "$device" log show --last "$1" --style compact --predicate 'subsystem == "com.apple.WebKit" AND (category == "Extensions" OR category == "ContentFilters")' 2> /dev/null | grep -viE "^Timestamp|getpwuid" | cut -c1-260 | tail -n 25 | sed 's/^/EXT   web: /' || true; }
 
 run nothing 30
 [ "$(title)" = "ADS LOADED" ] || { echo "The test page needs its ad script to load without a blocker"; exit 1; }
@@ -46,7 +46,7 @@ find "$data/Library/WebKit" -type f -size +100k -exec ls -la {} + | awk '{print 
 first=$(title)
 run adblock-restarted 60
 restarted=$(title)
-run 1password-added 80 install:aeblfdkhhhdcdjpifhhbdiojplfjncoa
+run 1password-added 125 install:aeblfdkhhhdcdjpifhhbdiojplfjncoa
 run 1password-restarted 45
 [ "$first" = "ADS BLOCKED" ] && [ "$restarted" = "ADS BLOCKED" ] || { echo "The ad blocker did not block"; exit 1; }
 echo "Extension checks passed"
