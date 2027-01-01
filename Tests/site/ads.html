@@ -12,6 +12,10 @@ for (const [name, url] of Object.entries(urls)) {
   s.onerror = () => done(name, false);
   document.body.append(s);
 }
+// One that gets such a stand-in, to see that this doesn't upset anything.
+const google = document.createElement('script');
+google.src = 'https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js';
+document.body.append(google);
 function done(name, loaded) {
   result[name] = loaded;
   if (Object.keys(result).length < 3) return;

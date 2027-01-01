@@ -83,6 +83,9 @@ enum MissingFeatures {
         add(root, 'management', () => group({ getSelf: (...all) => answer(self())(...all), getAll: answer([]) }));
         add(root, 'privacy', () => group({}, () => group({}, setting)));
         add(root, 'downloads', () => group({ search: answer([]), download: () => Promise.reject(new Error('Not available in Lindero')) }));
+        // Settings from an administrator: there are none.
+        (globalThis.linderoKept ??= []).push(root?.storage);
+        add(root?.storage, 'managed', () => group({ get: answer({}), getKeys: answer([]), getBytesInUse: answer(0) }));
         for (const [name, events] of Object.entries({
           runtime: ['onSuspend', 'onSuspendCanceled', 'onUpdateAvailable', 'onRestartRequired', 'onMessageExternal', 'onConnectExternal', 'onInstalled', 'onStartup'],
           webRequest: ['onAuthRequired', 'onBeforeRequest', 'onBeforeSendHeaders', 'onSendHeaders', 'onHeadersReceived', 'onResponseStarted', 'onBeforeRedirect', 'onCompleted', 'onErrorOccurred', 'onActionIgnored'],

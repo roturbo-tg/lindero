@@ -29,6 +29,7 @@ final class Extensions: NSObject, ObservableObject {
     let pageContent = WKUserContentController()
     /// Keeps the block lists attached to `pageContent` while no tab is open.
     private var keeper: WKWebView?
+    private var preparedRules: [String: WKContentRuleList] = [:]
     weak var store: BrowserStore?
     @Published private(set) var items: [Item] = []
     /// What went wrong with an extension, by ID.
@@ -58,10 +59,34 @@ final class Extensions: NSObject, ObservableObject {
     func loadAll() async {
         tellAboutTabs()
         for item in items where item.isOn { await load(item) }
-        // Made after the extensions have loaded, because then WebKit takes the block lists it prepared last time.
-        // Otherwise it goes through all of them first. It doesn't say when it's done, but it only has to open a file.
         keeper = WKWebView(frame: .zero, configuration: WebTab.makeConfiguration())
-        if contexts.values.contains(where: { $0.webExtension.hasContentModificationRules }) { try? await Task.sleep(for: .milliseconds(400)) }
+        for (id, context) in contexts where context.webExtension.hasContentModificationRules { await attachPreparedRules(id) }
+    }
+
+    /// At launch, WebKit goes through an ad blocker's lists again before it uses them, and until then ads get through.
+    /// The result of last time is still on the iPad, so that is used right away. WebKit then replaces it with its own,
+    /// because both have the same name. If WebKit ever keeps this file elsewhere, blocking only starts a bit later.
+    private func attachPreparedRules(_ id: String) async {
+        let files = FileManager.default
+        let start = Date()
+        guard let library = files.urls(for: .libraryDirectory, in: .userDomainMask).first,
+              let found = files.enumerator(at: library.appendingPathComponent("WebKit"), includingPropertiesForKeys: nil)?
+                .compactMap({ $0 as? URL })
+                .first(where: { $0.lastPathComponent == "DeclarativeNetRequestContentRuleList.data" && $0.deletingLastPathComponent().lastPathComponent == id })
+        else { return log("No prepared block lists for \(id)") }
+        let place = folder.appendingPathComponent("Prepared")
+        let link = place.appendingPathComponent("ContentRuleList-" + id)
+        do {
+            try files.createDirectory(at: place, withIntermediateDirectories: true)
+            try? files.removeItem(at: link)
+            try files.linkItem(at: found, to: link)
+            guard let rules = try await WKContentRuleListStore(url: place)?.contentRuleList(forIdentifier: id) else { return log("The prepared block lists can't be used") }
+            pageContent.add(rules)
+            preparedRules[id] = rules
+            log("Prepared block lists attached after \(String(format: "%.1f", Date().timeIntervalSince(start))) s")
+        } catch {
+            log("Couldn't use the prepared block lists", errors: [error])
+        }
     }
 
     private func file(_ id: String) -> URL { folder.appendingPathComponent(id + ".zip") }
@@ -94,9 +119,16 @@ final class Extensions: NSObject, ObservableObject {
     }
 
     private func unload(_ id: String) {
+        // WebKit drops its own lists by itself, but not one that was attached here.
+        removePreparedRules(id)
         guard let context = contexts.removeValue(forKey: id) else { return }
         try? controller.unload(context)
         iconChanges += 1
+    }
+
+    private func removePreparedRules(_ id: String) {
+        guard let rules = preparedRules.removeValue(forKey: id) else { return }
+        pageContent.remove(rules)
     }
 
     private func save() { try? JSONEncoder().encode(items).write(to: list, options: .atomic) }
