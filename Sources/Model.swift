@@ -45,8 +45,8 @@ struct TabHome: Codable, Equatable {
     var index: Int
     var group: TabGroup?
     var isPinned: Bool?
-    /// Set if it shared the screen.
-    var pair: TabPair?
+    /// The one it shared the screen with, if any. A list, because a pair can have a home in it itself.
+    var pair: [TabPair]?
 }
 
 enum GroupColor: String, Codable, CaseIterable {
@@ -184,7 +184,7 @@ struct Workspace: Codable, Identifiable, Equatable {
     func home(of id: UUID, ignoring others: Set<UUID> = []) -> TabHome? {
         guard let at = index(of: id) else { return nil }
         return TabHome(after: tabs[..<at].last { !others.contains($0.id) }?.id, index: at, group: groups.first { $0.id == tabs[at].groupID },
-                       isPinned: tabs[at].isPinned, pair: pair(of: id))
+                       isPinned: tabs[at].isPinned, pair: pair(of: id).map { [$0] })
     }
 
     /// Puts a tab in a place it had before, with its group if that is gone by now. Follow with `normalize`.
@@ -203,7 +203,7 @@ struct Workspace: Codable, Identifiable, Equatable {
         // From the last to the first, because tabs closed together remember the same tab above them.
         for (tab, home) in zip(closed, homes).reversed() {
             place(tab, at: home)
-            if let pair = home.pair, let partner = pair.partner(of: tab.id), index(of: partner) != nil, self.pair(of: partner) == nil {
+            if let pair = home.pair?.first, let partner = pair.partner(of: tab.id), index(of: partner) != nil, self.pair(of: partner) == nil {
                 pairs = (pairs ?? []) + [pair]
             }
         }
