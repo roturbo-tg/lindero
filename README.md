@@ -4,13 +4,22 @@ Desktop-style iPad browser with vertical tabs, tab groups and workspaces.
 
 A native SwiftUI app on Apple's own web engine (WebKit), for iPadOS 18.4 and later. Tabs, groups and workspaces are saved on the iPad.
 
+- Split screen, pinned tabs, tab search and private tabs
+- Ad blocking and other Chrome extensions
+- Imports workspaces, tab groups and favorites from Microsoft Edge
+- Works by touch, and with a mouse or trackpad
+
 ## Installing
 
-Add this source in LiveContainer, SideStore or AltStore, then install Lindero from it:
+**[Step-by-step setup guide](docs/setup.md)**
+
+Already using LiveContainer, SideStore or AltStore? Add this source and install Lindero from it:
 
 ```
 https://github.com/roturbo-tg/lindero/releases/latest/download/source.json
 ```
+
+Lindero is an independent project. It isn't made by or connected to Microsoft.
 
 ## Building
 
