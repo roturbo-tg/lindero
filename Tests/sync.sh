@@ -27,6 +27,7 @@ show() { # view, seconds
 }
 
 # Syncing
+for _ in $(seq 60); do curl -sf -m 5 http://127.0.0.1:8790/health && break; sleep 1; done
 code=$(node Tests/pad.mjs make)
 show "sync:$code" 30
 grep SYNC "$log" || fail "no answer about syncing"

@@ -2,7 +2,7 @@
 
 It can't read what it keeps: the devices lock it with a key that never comes here. Only Python's own library is used.
 """
-import base64, hashlib, json, os, re, signal, sys, threading, time
+import base64, hashlib, json, os, re, signal, socketserver, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -148,6 +148,11 @@ class Handler(BaseHTTPRequestHandler):
 
 class Server(ThreadingHTTPServer):
     daemon_threads = True
+
+    def server_bind(self):
+        # The usual way also looks up this computer's name, which can take half a minute and is never used.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = "lindero", self.server_address[1]
 
     def handle_error(self, request, client_address):
         # A device that left while it was waiting isn't worth a word.

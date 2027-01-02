@@ -7,6 +7,7 @@ A native SwiftUI app on Apple's own web engine (WebKit), for iPadOS 18.4 and lat
 - Split screen, pinned tabs, tab search and private tabs
 - Ad blocking and other Chrome extensions
 - Imports workspaces, tab groups and favorites from Microsoft Edge
+- [Syncs with Edge](server/README.md) through your own server, locked on your devices
 - Works by touch, and with a mouse or trackpad
 
 ## Installing
@@ -28,5 +29,6 @@ Every push to `main` builds an unsigned `Lindero.ipa` with GitHub Actions (see t
 - `Sources/Model.swift` holds the rules for tabs, groups and workspaces; `Tests/main.swift` checks them.
 - `Tests/launch.sh` opens the app on a simulated iPad; `Tests/extensions.sh` checks that an ad blocker blocks.
 - `Sources/MissingFeatures.swift` gives extensions stand-ins for browser features that WebKit doesn't have.
-- `edge-extension/` is loaded into Edge on a PC and saves its workspaces as a file for Lindero.
+- `edge-extension/` is loaded into Edge on a PC. It syncs its workspaces with Lindero, or saves them as a file.
+- `server/` is the small service that sync goes through. `Sources/SyncDoc.swift` and `edge-extension/sync-core.js` have the same rules; `Tests/sync-vectors.json` checks that they agree, `Tests/edge.py` tries them with real Chrome windows.
 - To publish a version, set its number in `ios/Info.plist` and add its notes as `releases/<version>.md`.
