@@ -61,7 +61,15 @@ struct SettingsView: View {
                 Text("It has \(found.workspaces.count) workspaces and \(tabs) tabs. They replace everything that's here now.")
             }
             .alert("Import from Edge?", isPresented: Binding(get: { export != nil }, set: { if !$0 { export = nil } }), presenting: export) { found in
-                Button("Import") { dismiss(); store.add(found) }
+                if !found.windows.isEmpty { Button("Import") { dismiss(); store.add(found) } }
+                if found.favorites != nil {
+                    Button("Import favorites only") {
+                        var part = found
+                        part.windows = []
+                        dismiss()
+                        store.add(part)
+                    }
+                }
                 Button("Cancel", role: .cancel) {}
             } message: { found in
                 Text(Self.summary(of: found, in: store.state))
@@ -89,6 +97,7 @@ struct SettingsView: View {
         func count(_ list: [EdgeExport.Bookmark]) -> Int { list.reduce(0) { $0 + ($1.children.map(count) ?? 1) } }
         let links = export.favorites.map(count) ?? 0
         let favorites = links == 0 ? "" : "\n\(links) favorites, in a folder called From Edge"
+        if lines.isEmpty { return favorites.trimmingCharacters(in: .newlines) }
         let note = replaced.isEmpty ? "They're added as new workspaces."
             : "The tabs you have now in \(replaced.joined(separator: " and ")) are replaced. Everything else stays."
         return lines.joined(separator: "\n") + favorites + "\n\n" + note

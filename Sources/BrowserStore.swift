@@ -821,7 +821,7 @@ final class BrowserStore: ObservableObject {
         let added = state.add(export)
         discardPages()
         showActiveTab()
-        show(Notice(text: added.tabs == 0 ? "There were no web pages in that file" : "Added \(added.tabs) tabs in \(added.workspaces) workspaces"))
+        show(Notice(text: added.tabs == 0 ? (export.favorites == nil ? "There were no web pages in that file" : "Your Edge favorites are in the folder From Edge") : "Added \(added.tabs) tabs in \(added.workspaces) workspaces"))
     }
 
     /// What can be cleared, in the words used in Settings.
