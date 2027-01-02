@@ -14,6 +14,8 @@ enum Editor: Identifiable {
     case workspace(Workspace)
     case newWorkspace
     case settings
+    case favorites
+    case screenshot(UIImage)
 
     var id: String {
         switch self {
@@ -21,12 +23,14 @@ enum Editor: Identifiable {
         case .workspace(let workspace): return workspace.id.uuidString
         case .newWorkspace: return "new"
         case .settings: return "settings"
+        case .favorites: return "favorites"
+        case .screenshot: return "screenshot"
         }
     }
 }
 
 /// The list open under the top bar's buttons.
-enum Panel { case extensions, favorites, history, downloads }
+enum Panel { case extensions, tabSearch, favorites, history, downloads }
 
 /// The one object the interface talks to: saved state plus the pages that are loaded right now.
 @MainActor
@@ -47,6 +51,18 @@ final class BrowserStore: ObservableObject {
     @Published private(set) var history = Storage.loadHistory()
     /// Goes up when the address bar should take the keyboard.
     @Published private(set) var focusAddress = 0
+    /// Goes up when the address bar should give the keyboard back.
+    @Published private(set) var blurAddress = 0
+    /// The panel under the lock is open.
+    @Published var showsSite = false
+    /// What is in the address bar while it's being edited.
+    @Published var typed: String?
+    /// Words from the search engine for what was typed.
+    @Published private(set) var searchWords: [String] = []
+    /// Tabs ticked in the strip. nil when not choosing several.
+    @Published var picked: Set<UUID>?
+    /// A tab is being dragged, so the page shows where it can be dropped.
+    @Published private(set) var isDraggingTab = false
 
     /// Most recently shown last. The oldest pages are put away past this many.
     private var recent: [UUID] = []
@@ -54,12 +70,23 @@ final class BrowserStore: ObservableObject {
     private var hasStarted = false
     private var saveTask: Task<Void, Never>?
     private var historyTask: Task<Void, Never>?
+    private var wordsTask: Task<Void, Never>?
+    private var dragTask: Task<Void, Never>?
+    /// Cookies and site data of each private workspace. They only exist in memory.
+    private var privateData: [UUID: WKWebsiteDataStore] = [:]
+    /// Where to go back to when the last private tab is closed.
+    private var beforePrivate: UUID?
     private var watchers = Set<AnyCancellable>()
 
     init() {
         state = Storage.loadState()
         Storage.removeSessions(except: Set(state.workspaces.flatMap { $0.tabs.map(\.id) }))
+        Storage.keepDailyCopy(state)
         Downloads.shared.announce = { [weak self] in self?.show($0) }
+        Downloads.shared.settings = { [weak self] in self?.state ?? BrowserState() }
+        Downloads.shared.finished = { [weak self] in
+            if self?.state.showsDownloadsWhenDone == true { self?.panel = .downloads }
+        }
         NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)
             .sink { [weak self] _ in self?.unloadOldPages(keeping: 1) }
             .store(in: &watchers)
@@ -106,10 +133,15 @@ final class BrowserStore: ObservableObject {
     func saveEverything() {
         saveTask?.cancel()
         Storage.save(state)
+        Storage.keepDailyCopy(state)
         historyTask?.cancel()
         Storage.save(history)
-        loaded.values.forEach { $0.saveSession() }
+        for (id, page) in loaded where !isPrivate(id) { page.saveSession() }
     }
+
+    private func owner(of id: UUID) -> Workspace? { state.workspaces.first { $0.index(of: id) != nil } }
+    func isPrivate(_ id: UUID) -> Bool { owner(of: id)?.hidden == true }
+    func tab(_ id: UUID) -> BrowserTab? { owner(of: id)?.tabs.first { $0.id == id } }
 
     // MARK: Pages
 
@@ -129,9 +161,19 @@ final class BrowserStore: ObservableObject {
 
     private func makePage(_ id: UUID, for url: URL) -> WebTab {
         let special = Extensions.shared.configuration(for: url)
-        let page = WebTab(id: id, store: self, configuration: special, isExtensionPage: special != nil)
+        let page = WebTab(id: id, store: self, configuration: special ?? WebTab.makeConfiguration(data: dataStore(for: id)),
+                          isExtensionPage: special != nil)
         loaded[id] = page
+        page.setMuted(tab(id)?.isMuted == true)
         return page
+    }
+
+    private func dataStore(for id: UUID) -> WKWebsiteDataStore {
+        guard let workspace = owner(of: id), workspace.hidden else { return .default() }
+        if let known = privateData[workspace.id] { return known }
+        let new = WKWebsiteDataStore.nonPersistent()
+        privateData[workspace.id] = new
+        return new
     }
 
     /// Both halves of a split count.
@@ -160,8 +202,9 @@ final class BrowserStore: ObservableObject {
 
     /// Shows a tab, whichever workspace it's in.
     func reveal(_ id: UUID) {
-        guard let owner = state.workspaces.first(where: { $0.index(of: id) != nil }) else { return }
+        guard let owner = owner(of: id) else { return }
         state.activeWorkspaceID = owner.id
+        state.active.updateGroup(tab(id)?.groupID ?? id) { $0.isOpen = true }
         select(id)
     }
 
@@ -173,7 +216,7 @@ final class BrowserStore: ObservableObject {
 
     func unload(_ id: UUID) {
         guard let page = loaded.removeValue(forKey: id) else { return }
-        page.saveSession()
+        if !isPrivate(id) { page.saveSession() }
         page.close()
         recent.removeAll { $0 == id }
     }
@@ -185,6 +228,8 @@ final class BrowserStore: ObservableObject {
             recent.removeAll { $0 == id }
         }
         Storage.removeSessions(except: keep)
+        let workspaces = Set(state.workspaces.map(\.id))
+        privateData = privateData.filter { workspaces.contains($0.key) }
     }
 
     func pageChanged(_ id: UUID, url: URL?, title: String?) {
@@ -195,14 +240,15 @@ final class BrowserStore: ObservableObject {
             }
             if let title { tab.title = title }
         }
-        if let title, let address = loaded[id]?.webView.url?.absoluteString {
+        if let title, !isPrivate(id), let address = loaded[id]?.webView.url?.absoluteString {
             history.rename(url: address, title: title)
         }
     }
 
     // MARK: History and favorites
 
-    func visited(_ url: URL, title: String) {
+    func visited(_ url: URL, title: String, in id: UUID) {
+        guard !isPrivate(id) else { return }
         history.add(url: url.absoluteString, title: title)
         scheduleHistorySave()
     }
@@ -225,11 +271,24 @@ final class BrowserStore: ObservableObject {
     }
 
     func removeFavorite(_ id: UUID) { state.favorites?.removeAll { $0.id == id } }
+    func removeFolder(_ id: UUID) { state.removeFolder(id) }
+    func addFolder(_ name: String, in parent: UUID?) { state.addFolder(name, in: parent) }
+    func orderFavorites(in folder: UUID?, _ ids: [UUID]) { state.orderFavorites(in: folder, ids) }
+
+    func updateFavorite(_ id: UUID, _ change: (inout Favorite) -> Void) {
+        guard let i = state.favorites?.firstIndex(where: { $0.id == id }) else { return }
+        change(&state.favorites![i])
+    }
+
+    func updateFolder(_ id: UUID, _ change: (inout FavoriteFolder) -> Void) {
+        guard let i = state.favoriteFolders?.firstIndex(where: { $0.id == id }) else { return }
+        change(&state.favoriteFolders![i])
+    }
 
     /// From a list or another app: uses the tab on screen if it's empty, otherwise a new one.
     func open(_ url: URL) {
         panel = nil
-        if workspace.activeTab?.url != nil { state.active.addTab() }
+        if workspace.activeTab?.url != nil, state.workspaceWanted(for: url) == nil { state.active.addTab() }
         go(url.absoluteString)
     }
 
@@ -247,6 +306,9 @@ final class BrowserStore: ObservableObject {
         func toggle(_ new: Panel) { panel = panel == new ? nil : new }
         switch item {
         case .extensions: toggle(.extensions)
+        case .tabSearch: toggle(.tabSearch)
+        case .privateTab: newPrivateTab()
+        case .screenshot: takeScreenshot()
         case .split: toggleSplit()
         case .favorites: toggle(.favorites)
         case .history: toggle(.history)
@@ -267,20 +329,107 @@ final class BrowserStore: ObservableObject {
 
     /// From the address bar.
     func go(_ text: String) {
+        typed = nil
         guard let url = AddressParser.url(for: text, engine: state.searchEngine) else { return }
+        if openWhereItBelongs(url) { return }
         navigate(activeTabID, to: url)
         showActiveTab()
     }
 
+    /// Sites can have a workspace of their own. false if this one doesn't, or if it's already there.
+    private func openWhereItBelongs(_ url: URL, activate: Bool = true) -> Bool {
+        guard let wanted = state.workspaceWanted(for: url), let w = state.workspaces.firstIndex(where: { $0.id == wanted }) else { return false }
+        let left = activeTabID, wasEmpty = workspace.activeTab?.url == nil
+        let id: UUID
+        if let empty = state.workspaces[w].activeTab, empty.url == nil { id = empty.id } else { id = state.workspaces[w].addTab(url: url.absoluteString, activate: activate) }
+        state.updateTab(id) { $0.url = url.absoluteString }
+        if activate {
+            // An empty tab that was only opened to type the address isn't needed any more.
+            if wasEmpty, workspace.tabs.count > 1 { state.closeTabs([left], in: state.activeWorkspaceID) }
+            state.activeWorkspaceID = wanted
+            navigate(id, to: url)
+        }
+        discardPages()
+        showActiveTab()
+        show(Notice(text: "Opened in \(state.workspaces[w].name)"))
+        return true
+    }
+
     func openLink(_ url: URL, from id: UUID, activate: Bool) {
         guard let w = state.workspaces.firstIndex(where: { $0.index(of: id) != nil }) else { return }
+        if w == state.activeIndex, openWhereItBelongs(url, activate: activate) { return }
         state.workspaces[w].addTab(url: url.absoluteString, after: id, activate: activate)
         if activate { showActiveTab() } else { show(Notice(text: "Opened in a new tab")) }
     }
 
+    /// In the other half of the split, or in a new one.
+    func openBeside(_ url: URL, from id: UUID) {
+        guard state.active.index(of: id) != nil else { return openLink(url, from: id, activate: true) }
+        if let other = workspace.pair(of: id)?.partner(of: id) {
+            navigate(other, to: url)
+        } else {
+            let new = state.active.addTab(url: url.absoluteString, after: id, activate: false)
+            state.active.openSplit(id, new)
+        }
+        showActiveTab()
+    }
+
+    /// Where a link tapped in this tab should go instead, if its split sends links to the other half.
+    func halfForLinks(from id: UUID) -> UUID? {
+        guard let pair = workspace.pair(of: id), pair.sendsLinks == true, pair.first == id else { return nil }
+        return pair.second
+    }
+
+    // MARK: Suggestions
+
+    var suggestsWords: Bool { state.asksForSuggestions != false && !workspace.hidden }
+
+    /// Called while typing in the address bar. nil when it's done.
+    func addressTyped(_ text: String?) {
+        typed = text
+        wordsTask?.cancel()
+        let text = text?.trimmingCharacters(in: .whitespaces) ?? ""
+        // Addresses stay on the iPad.
+        guard suggestsWords, !text.isEmpty, !text.contains("://"), let url = Suggestions.address(for: text, engine: state.searchEngine) else {
+            searchWords = []
+            return
+        }
+        wordsTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled, let (data, _) = try? await Self.quiet.data(from: url), !Task.isCancelled else { return }
+            self?.searchWords = Array(Suggestions.words(in: data).filter { $0.lowercased() != text.lowercased() }.prefix(5))
+        }
+    }
+
+    /// Sends and keeps no cookies.
+    private static let quiet: URLSession = {
+        let settings = URLSessionConfiguration.ephemeral
+        settings.httpCookieStorage = nil
+        settings.urlCache = nil
+        settings.timeoutIntervalForRequest = 5
+        return URLSession(configuration: settings)
+    }()
+
+    func stopTyping() {
+        addressTyped(nil)
+        blurAddress += 1
+    }
+
+    func choose(_ suggestion: Suggestion) {
+        stopTyping()
+        if case .tab(let id, _) = suggestion.kind {
+            let left = activeTabID, old = state.activeWorkspaceID
+            let wasEmpty = workspace.activeTab?.url == nil && workspace.pair(of: left) == nil && workspace.tabs.count > 1
+            reveal(id)
+            if wasEmpty { closeTabs([left], in: old) }
+        } else {
+            go(suggestion.text)
+        }
+    }
+
     func openPopup(from id: UUID, configuration: WKWebViewConfiguration, url: URL?) -> WKWebView? {
         guard let w = state.workspaces.firstIndex(where: { $0.index(of: id) != nil }) else { return nil }
-        let isFront = id == activeTabID
+        let isFront = isVisible(id)
         let new = state.workspaces[w].addTab(url: url?.absoluteString ?? "about:blank", after: id, activate: isFront)
         let page = WebTab(id: new, store: self, configuration: configuration)
         loaded[new] = page
@@ -306,30 +455,69 @@ final class BrowserStore: ObservableObject {
 
     // MARK: Split screen
 
-    /// Ends the split on screen, or puts a new tab beside the current one.
+    /// Ends the split on screen, or opens an empty half that asks which tab to show.
     func toggleSplit() {
-        if state.active.visibleTabIDs.count > 1 {
-            state.active.split = nil
+        if let pair = workspace.pair(of: activeTabID) {
+            endSplit(pair.first)
         } else {
             let left = activeTabID
             let right = state.active.addTab(url: nil, after: left, activate: true)
             state.active.openSplit(left, right)
-            focusAddress += 1
+            showActiveTab()
         }
+    }
+
+    /// Both stay as normal tabs, except a half that was still empty.
+    func endSplit(_ id: UUID) {
+        guard let pair = workspace.pair(of: id) else { return }
+        let empty = pair.ids.filter { tab($0)?.url == nil }
+        if empty.count == 1 { closeTabs(Set(empty)) } else { state.active.separate(id) }
         showActiveTab()
     }
 
-    func splitWith(_ id: UUID) {
-        state.active.openSplit(activeTabID, id)
+    func splitWith(_ id: UUID, onLeft: Bool = false) {
+        guard id != activeTabID else { return }
+        if onLeft { state.active.openSplit(id, activeTabID) } else { state.active.openSplit(activeTabID, id) }
+        state.active.activeTabID = id
         showActiveTab()
     }
 
-    func setSplitShare(_ share: Double) { state.active.splitShare = min(max(share, 0.2), 0.8) }
+    func fillHalf(_ empty: UUID, with id: UUID) {
+        state.active.fillHalf(empty, with: id)
+        discardPages()
+        showActiveTab()
+    }
+
+    func updateSplit(_ id: UUID, _ change: (inout TabPair) -> Void) { state.active.updatePair(of: id, change) }
+
+    func swapHalves(_ id: UUID) {
+        updateSplit(id) { pair in
+            (pair.first, pair.second) = (pair.second, pair.first)
+            pair.share = pair.share.map { 1 - $0 }
+        }
+    }
+
+    // MARK: Dragging
+
+    func dragBegan() {
+        isDraggingTab = true
+        // iPadOS doesn't say when a drag is given up outside the page, so this never stays for long.
+        dragTask?.cancel()
+        dragTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(12))
+            if !Task.isCancelled { self?.isDraggingTab = false }
+        }
+    }
+
+    func dragEnded() {
+        dragTask?.cancel()
+        isDraggingTab = false
+    }
 
     func duplicate(_ id: UUID) {
         guard let tab = state.active.tabs.first(where: { $0.id == id }) else { return }
         let new = state.active.addTab(url: tab.url, after: id, activate: true)
-        state.updateTab(new) { $0.title = tab.title }
+        state.updateTab(new) { $0.title = tab.title; $0.customTitle = tab.customTitle }
         showActiveTab()
     }
 
@@ -339,39 +527,216 @@ final class BrowserStore: ObservableObject {
     }
 
     func closeTabs(_ ids: Set<UUID>, in workspaceID: UUID? = nil) {
+        guard !ids.isEmpty else { return }
         state.closeTabs(ids, in: workspaceID ?? state.activeWorkspaceID)
-        discardPages()
+        closeEmptyPrivate()
         showActiveTab()
     }
 
-    func closeOtherTabs(than id: UUID) { closeTabs(Set(workspace.tabs.map(\.id)).subtracting([id])) }
+    /// For buttons and shortcuts that are easy to hit by mistake. Pinned tabs only close from their menu.
+    func closeUnlessPinned(_ id: UUID) {
+        if tab(id)?.pinned != true { closeTab(id) }
+    }
+
+    /// Pinned tabs stay, and so does the tab it shares the screen with.
+    func closeOtherTabs(than id: UUID) {
+        closeTabs(Set(workspace.tabs.filter { !$0.pinned }.map(\.id)).subtracting(workspace.pair(of: id)?.ids ?? [id]))
+    }
+
+    func closeDuplicates() {
+        let extra = workspace.duplicates
+        closeTabs(extra)
+        show(Notice(text: extra.isEmpty ? "No duplicate tabs here" : extra.count == 1 ? "Closed 1 duplicate tab" : "Closed \(extra.count) duplicate tabs"))
+    }
+
+    func setPinned(_ id: UUID, _ on: Bool) { state.active.setPinned(id, on) }
+
+    func rename(_ id: UUID) {
+        Task {
+            guard let tab = tab(id), let name = await Dialogs.ask(title: "Rename tab", message: "Leave it empty to use the page's own title.",
+                                                                  text: tab.customTitle ?? tab.title) else { return }
+            let trimmed = name.trimmingCharacters(in: .whitespaces)
+            state.updateTab(id) { $0.customTitle = trimmed.isEmpty || trimmed == $0.title ? nil : trimmed }
+        }
+    }
+
+    func toggleMute(_ id: UUID) {
+        state.updateTab(id) { $0.isMuted = $0.isMuted == true ? nil : true }
+        loaded[id]?.setMuted(tab(id)?.isMuted == true)
+    }
+
+    // MARK: Several tabs at once
+
+    func startPicking(with id: UUID) {
+        picked = []
+        togglePicked(id)
+    }
+
+    func togglePicked(_ id: UUID) {
+        guard var all = picked else { return }
+        let ids = workspace.pair(of: id)?.ids ?? [id]
+        if all.contains(id) { all.subtract(ids) } else { all.formUnion(ids) }
+        picked = all
+    }
+
+    func closePicked() {
+        guard let ids = picked else { return }
+        picked = nil
+        closeTabs(ids)
+    }
+
+    func groupPicked() {
+        guard let ids = picked, !ids.isEmpty else { return }
+        picked = nil
+        makeGroup(with: ids)
+    }
+
+    func movePicked(toGroup group: UUID?) {
+        guard let ids = picked else { return }
+        picked = nil
+        state.active.moveTabs(ids, toGroup: group)
+    }
+
+    func movePicked(toWorkspace target: UUID) {
+        guard let ids = picked else { return }
+        picked = nil
+        move(ids, toWorkspace: target)
+    }
+
+    // MARK: Private tabs
+
+    /// Private tabs have a workspace of their own, which goes away with its last tab.
+    func newPrivateTab(_ url: URL? = nil) {
+        panel = nil
+        if !workspace.hidden { beforePrivate = state.activeWorkspaceID }
+        if let found = state.workspaces.first(where: \.hidden) {
+            state.activeWorkspaceID = found.id
+            if workspace.activeTab?.url != nil { state.active.addTab() }
+        } else {
+            var new = Workspace(name: "Private", color: .purple, icon: "eyeglasses")
+            new.isPrivate = true
+            state.workspaces.append(new)
+            state.activeWorkspaceID = new.id
+        }
+        if let url { navigate(activeTabID, to: url) } else { focusAddress += 1 }
+        showActiveTab()
+    }
+
+    // MARK: Screenshots
+
+    func takeScreenshot() {
+        guard let page = activePage else { return }
+        page.webView.takeSnapshot(with: nil) { [weak self] image, _ in
+            if let image { self?.editor = .screenshot(image) } else { self?.show(Notice(text: "Couldn't take a screenshot of this page")) }
+        }
+    }
+
+    func saveWholePage(asPicture: Bool) {
+        guard let page = activePage else { return }
+        show(Notice(text: "Saving the whole page…"))
+        Task {
+            guard let pdf = try? await page.webView.pdf() else { return show(Notice(text: "Couldn't save this page")) }
+            let data = asPicture ? await Task.detached { Screenshots.picture(of: pdf) }.value : pdf
+            guard let data else { return show(Notice(text: "This page is too long for a picture. Try PDF instead.")) }
+            saveFile(data, name: page.webView.title ?? "", ending: asPicture ? "png" : "pdf")
+        }
+    }
+
+    func saveFile(_ data: Data, name: String, ending: String) {
+        do {
+            let file = try Downloads.shared.add(data, name: name.isEmpty ? "Page" : name, ending: ending)
+            show(Notice(text: "Saved \(file.lastPathComponent)", file: file))
+        } catch {
+            show(Notice(text: "Couldn't save it: \(error.localizedDescription)"))
+        }
+    }
+
 
     func reopenClosedTab() {
         state.reopenLastClosed()
         showActiveTab()
     }
 
-    func selectNeighbour(_ step: Int) {
-        let tabs = workspace.tabs
-        guard let at = workspace.index(of: activeTabID) else { return }
-        select(tabs[(at + step + tabs.count) % tabs.count].id)
+    func reopenClosed(at i: Int) {
+        panel = nil
+        state.reopenClosed(at: i)
+        showActiveTab()
     }
 
-    func move(_ id: UUID, onto target: UUID) { state.active.moveTab(id, onto: target) }
+    /// The next row in the strip, so a split counts once.
+    func selectNeighbour(_ step: Int) {
+        let rows = workspace.pinnedItems.map(\.tabs) + workspace.sections.flatMap { section -> [[BrowserTab]] in
+            switch section {
+            case .item(let item): return [item.tabs]
+            case .group(_, let items): return items.map(\.tabs)
+            }
+        }
+        guard let at = rows.firstIndex(where: { row in row.contains { $0.id == activeTabID } }) else { return }
+        select(rows[(at + step + rows.count) % rows.count][0].id)
+    }
+
+    /// Something was dropped on a tab or a group. Groups are told apart by a word in front.
+    func drop(_ text: String?, onto target: UUID) -> Bool {
+        dragEnded()
+        guard let text else { return false }
+        if let group = Self.groupID(in: text) {
+            state.active.moveGroup(group, onto: target)
+            return true
+        }
+        guard let id = UUID(uuidString: text) else { return false }
+        if workspace.groups.contains(where: { $0.id == target }) {
+            state.active.moveTab(id, toGroup: target)
+        } else {
+            state.active.moveTab(id, onto: target)
+        }
+        return true
+    }
+
+    static func dragText(group id: UUID) -> String { "group " + id.uuidString }
+    private static func groupID(in text: String) -> UUID? { text.hasPrefix("group ") ? UUID(uuidString: String(text.dropFirst(6))) : nil }
+
     func move(_ id: UUID, toGroup group: UUID?) { state.active.moveTab(id, toGroup: group) }
 
-    func move(_ id: UUID, toWorkspace target: UUID) {
-        state.moveTab(id, toWorkspace: target)
+    func move(_ ids: Set<UUID>, toWorkspace target: UUID) {
+        let moving = ids.union(workspace.tabs.filter { tab in ids.contains { workspace.pair(of: $0)?.partner(of: $0) == tab.id } }.map(\.id))
+        // Logins differ between private and normal workspaces, so those pages have to load again.
+        if workspace.hidden != (state.workspaces.first { $0.id == target }?.hidden ?? false) {
+            for id in moving { loaded.removeValue(forKey: id)?.close() }
+            recent.removeAll(where: moving.contains)
+        }
+        state.moveTabs(moving, toWorkspace: target)
+        closeEmptyPrivate()
         showActiveTab()
+    }
+
+    func moveGroup(_ id: UUID, toWorkspace target: UUID) {
+        let members = Set(workspace.tabs.filter { $0.groupID == id }.map(\.id))
+        if workspace.hidden != (state.workspaces.first { $0.id == target }?.hidden ?? false) {
+            for id in members { loaded.removeValue(forKey: id)?.close() }
+            recent.removeAll(where: members.contains)
+        }
+        state.moveGroup(id, toWorkspace: target)
+        closeEmptyPrivate()
+        showActiveTab()
+    }
+
+    /// A private workspace ends with its last page, and its logins with it.
+    private func closeEmptyPrivate() {
+        for workspace in state.workspaces where workspace.hidden && workspace.tabs.allSatisfy({ $0.url == nil }) {
+            let wasActive = workspace.id == state.activeWorkspaceID
+            state.deleteWorkspace(workspace.id)
+            if wasActive, let back = beforePrivate, state.workspaces.contains(where: { $0.id == back }) { state.activeWorkspaceID = back }
+        }
+        discardPages()
     }
 
     // MARK: Groups
 
     /// Makes the group, then opens its editor so it can be named.
-    func makeGroup(with id: UUID) {
+    func makeGroup(with ids: Set<UUID>) {
         let used = Set(workspace.groups.map(\.color))
         let color = GroupColor.allCases.first { $0 != .grey && !used.contains($0) } ?? .blue
-        guard let new = state.active.makeGroup(with: id, name: "New group", color: color) else { return }
+        guard let new = state.active.makeGroup(with: ids, name: "New group", color: color) else { return }
         editGroup(new)
     }
 
@@ -389,6 +754,7 @@ final class BrowserStore: ObservableObject {
     // MARK: Workspaces
 
     func selectWorkspace(_ id: UUID) {
+        picked = nil
         state.activeWorkspaceID = id
         showActiveTab()
     }
@@ -415,6 +781,19 @@ final class BrowserStore: ObservableObject {
     func setTabListPinned(_ pinned: Bool) { state.isTabListPinned = pinned }
     func setStatusBarHidden(_ hidden: Bool) { state.hidesStatusBar = hidden }
     func setSearchEngine(_ engine: SearchEngine) { state.searchEngine = engine }
+    func setRule(for site: String, workspace: UUID?) { state.setRule(for: site, workspace: workspace) }
+
+    /// For simple switches in Settings.
+    func set<Value>(_ part: WritableKeyPath<BrowserState, Value>, _ value: Value) { state[keyPath: part] = value }
+
+    func permission(_ kind: String, for host: String) -> Bool? { state.sitePermissions?["\(kind) \(host)"] }
+
+    /// nil asks again next time.
+    func setPermission(_ kind: String, for host: String, _ allowed: Bool?) {
+        var all = state.sitePermissions ?? [:]
+        all["\(kind) \(host)"] = allowed
+        state.sitePermissions = all.isEmpty ? nil : all
+    }
 
     func makeBackup() {
         if let file = Storage.writeBackup(state) {
@@ -430,6 +809,7 @@ final class BrowserStore: ObservableObject {
         for page in loaded.values { page.close() }
         loaded = [:]
         recent = []
+        picked = nil
         state = backup
         showActiveTab()
         show(Notice(text: "Workspaces restored"))
@@ -444,11 +824,41 @@ final class BrowserStore: ObservableObject {
         show(Notice(text: added.tabs == 0 ? "There were no web pages in that file" : "Added \(added.tabs) tabs in \(added.workspaces) workspaces"))
     }
 
-    func clearWebsiteData() {
+    /// What can be cleared, in the words used in Settings.
+    enum SiteData: CaseIterable {
+        case history, logins, cache
+
+        var types: Set<String> {
+            let cache: Set<String> = [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache, WKWebsiteDataTypeFetchCache,
+                                      WKWebsiteDataTypeOfflineWebApplicationCache]
+            switch self {
+            case .history: return []
+            case .cache: return cache
+            case .logins: return WKWebsiteDataStore.allWebsiteDataTypes().subtracting(cache)
+            }
+        }
+    }
+
+    func clear(_ parts: Set<SiteData>, since date: Date) {
+        if parts.contains(.history) { clearHistory(since: date) }
+        let types = parts.reduce(into: Set<String>()) { $0.formUnion($1.types) }
         Task {
-            await WKWebsiteDataStore.default().removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
-            Favicons.shared.clear()
-            show(Notice(text: "Website data cleared"))
+            if !types.isEmpty { await WKWebsiteDataStore.default().removeData(ofTypes: types, modifiedSince: date) }
+            if parts.contains(.cache), date == .distantPast { Favicons.shared.clear() }
+            show(Notice(text: "Cleared"))
+        }
+    }
+
+    /// Signs out of one site and forgets what it stored.
+    func clearSite(_ host: String) {
+        let data = loaded[activeTabID]?.webView.configuration.websiteDataStore ?? .default()
+        Task {
+            let types = WKWebsiteDataStore.allWebsiteDataTypes()
+            // WebKit lists sites by their main domain, such as example.com for www.example.com.
+            let found = await data.dataRecords(ofTypes: types).filter { host == $0.displayName || host.hasSuffix("." + $0.displayName) }
+            await data.removeData(ofTypes: types, for: found)
+            activePage?.reload()
+            show(Notice(text: found.isEmpty ? "\(host) hasn't stored anything" : "Cleared what \(found.map(\.displayName).joined(separator: ", ")) stored"))
         }
     }
 

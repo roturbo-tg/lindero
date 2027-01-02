@@ -70,5 +70,33 @@
     }
    ]
   }
+ ],
+ "favorites": [
+  {
+   "title": "Favorites bar",
+   "children": [
+    {
+     "title": "F1",
+     "url": "https://f1.example/"
+    },
+    {
+     "title": "Deep",
+     "children": [
+      {
+       "title": "F2",
+       "url": "https://f2.example/"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Empty",
+   "children": []
+  },
+  {
+   "title": "Settings",
+   "url": "edge://settings/"
+  }
  ]
 }

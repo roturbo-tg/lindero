@@ -9,6 +9,28 @@ struct BrowserTab: Codable, Identifiable, Equatable {
     /// nil means the new tab page.
     var url: String?
     var groupID: UUID?
+    /// A name the user gave it. The page's own title keeps changing underneath.
+    var customTitle: String?
+    var isPinned: Bool?
+    var isMuted: Bool?
+
+    var name: String { customTitle ?? title }
+    var pinned: Bool { isPinned == true }
+}
+
+/// Two tabs that share one place in the strip and the screen.
+struct TabPair: Codable, Equatable {
+    var first: UUID
+    var second: UUID
+    /// How much of the screen the first of them gets.
+    var share: Double?
+    /// nil goes by how the iPad is held.
+    var isStacked: Bool?
+    /// Links tapped in the first half open in the second.
+    var sendsLinks: Bool?
+
+    var ids: [UUID] { [first, second] }
+    func partner(of id: UUID) -> UUID? { id == first ? second : id == second ? first : nil }
 }
 
 enum GroupColor: String, Codable, CaseIterable {
@@ -26,15 +48,35 @@ enum WorkspaceColor: String, Codable, CaseIterable {
     case graphite, green, slate, teal, blue, purple, pink, red, orange
 }
 
-/// One entry in the tab strip: a loose tab, or a group with its tabs.
-enum StripSection: Identifiable, Equatable {
+/// One row in the tab strip: a tab, or a pair of them.
+enum StripItem: Identifiable, Equatable {
     case tab(BrowserTab)
-    case group(TabGroup, [BrowserTab])
+    case pair(BrowserTab, BrowserTab)
+
+    var tabs: [BrowserTab] {
+        switch self {
+        case .tab(let tab): return [tab]
+        case .pair(let first, let second): return [first, second]
+        }
+    }
+    var id: UUID { tabs[0].id }
+}
+
+/// A loose row, or a group with its rows.
+enum StripSection: Identifiable, Equatable {
+    case item(StripItem)
+    case group(TabGroup, [StripItem])
 
     var id: UUID {
         switch self {
-        case .tab(let tab): return tab.id
+        case .item(let item): return item.id
         case .group(let group, _): return group.id
+        }
+    }
+    var tabs: [BrowserTab] {
+        switch self {
+        case .item(let item): return item.tabs
+        case .group(_, let items): return items.flatMap(\.tabs)
         }
     }
 }
@@ -54,22 +96,55 @@ struct Workspace: Codable, Identifiable, Equatable {
     var tabs: [BrowserTab]
     var groups: [TabGroup] = []
     var activeTabID: UUID
-    /// Two tabs shown side by side whenever one of them is the active one.
+    /// Written by 0.4, which had one split per workspace. Read once, then kept in `pairs`.
     var split: [UUID]?
-    /// How much of the screen the first of them gets.
     var splitShare: Double?
+    var pairs: [TabPair]?
+    /// Its tabs, history and logins are never written down.
+    var isPrivate: Bool?
+
+    var hidden: Bool { isPrivate == true }
+
+    func pair(of id: UUID) -> TabPair? { pairs?.first { $0.partner(of: id) != nil } }
 
     /// The tabs on screen: one, or the two halves of a split.
-    var visibleTabIDs: [UUID] {
-        if let split, split.contains(activeTabID) { return split }
-        return [activeTabID]
+    var visibleTabIDs: [UUID] { pair(of: activeTabID)?.ids ?? [activeTabID] }
+
+    mutating func updatePair(of id: UUID, _ change: (inout TabPair) -> Void) {
+        guard let i = pairs?.firstIndex(where: { $0.partner(of: id) != nil }) else { return }
+        change(&pairs![i])
+        normalize()
     }
 
+    /// Whoever they shared the screen with before becomes a normal tab.
     mutating func openSplit(_ first: UUID, _ second: UUID) {
         guard first != second, index(of: first) != nil, index(of: second) != nil else { return }
-        split = [first, second]
-        splitShare = nil
+        pairs = (pairs ?? []).filter { !$0.ids.contains(first) && !$0.ids.contains(second) } + [TabPair(first: first, second: second)]
         activeTabID = second
+        normalize()
+    }
+
+    /// Both stay as normal tabs.
+    mutating func separate(_ id: UUID) { pairs?.removeAll { $0.partner(of: id) != nil } }
+
+    /// Puts an open tab in a half that was still empty.
+    mutating func fillHalf(_ empty: UUID, with id: UUID) {
+        guard var pair = pair(of: empty), pair.partner(of: id) == nil, index(of: id) != nil else { return }
+        pairs?.removeAll { $0.partner(of: empty) != nil || $0.partner(of: id) != nil }
+        if pair.first == empty {
+            // The pair stays where its other half is.
+            if let other = tabs.first(where: { $0.id == pair.second }), let i = index(of: id) {
+                tabs[i].groupID = other.groupID
+                tabs[i].isPinned = other.isPinned
+            }
+            pair.first = id
+        } else {
+            pair.second = id
+        }
+        pairs = (pairs ?? []) + [pair]
+        if activeTabID == empty { activeTabID = id }
+        tabs.removeAll { $0.id == empty }
+        normalize()
     }
 
     init(name: String, color: WorkspaceColor, customColor: UInt32? = nil, icon: String, isPinned: Bool = true, isDefault: Bool = false) {
@@ -86,16 +161,30 @@ struct Workspace: Codable, Identifiable, Equatable {
 
     var activeTab: BrowserTab? { tabs.first { $0.id == activeTabID } }
 
+    /// Tabs in strip order, with the two of a pair as one.
+    private func items(_ list: [BrowserTab]) -> [StripItem] {
+        var done = Set<UUID>()
+        return list.compactMap { tab in
+            guard done.insert(tab.id).inserted else { return nil }
+            guard let pair = pair(of: tab.id), let partner = list.first(where: { $0.id == pair.partner(of: tab.id) }) else { return .tab(tab) }
+            done.insert(partner.id)
+            return pair.first == tab.id ? .pair(tab, partner) : .pair(partner, tab)
+        }
+    }
+
+    var pinnedItems: [StripItem] { items(tabs.filter(\.pinned)) }
+
+    /// Everything below the pinned tabs.
     var sections: [StripSection] {
         var result: [StripSection] = []
         var done = Set<UUID>()
-        for tab in tabs {
-            guard let groupID = tab.groupID, let group = groups.first(where: { $0.id == groupID }) else {
-                result.append(.tab(tab))
+        for item in items(tabs.filter { !$0.pinned }) {
+            guard let groupID = item.tabs[0].groupID, let group = groups.first(where: { $0.id == groupID }) else {
+                result.append(.item(item))
                 continue
             }
             if done.insert(groupID).inserted {
-                result.append(.group(group, tabs.filter { $0.groupID == groupID }))
+                result.append(.group(group, items(tabs.filter { $0.groupID == groupID })))
             }
         }
         return result
@@ -103,23 +192,37 @@ struct Workspace: Codable, Identifiable, Equatable {
 
     func index(of tabID: UUID) -> Int? { tabs.firstIndex { $0.id == tabID } }
 
-    /// Puts the saved rules back in force: groups stay together, empty groups go, there is always an active tab.
+    /// Puts the saved rules back in force: pinned tabs first, groups and pairs together, no empty groups, always an active tab.
     mutating func normalize() {
+        if let old = split, old.count == 2, pairs == nil { pairs = [TabPair(first: old[0], second: old[1], share: splitShare)] }
+        split = nil
+        splitShare = nil
+        if tabs.isEmpty { tabs = [BrowserTab()] }
+
+        var taken = Set<UUID>()
+        pairs = pairs?.filter { pair in
+            guard pair.first != pair.second, index(of: pair.first) != nil, index(of: pair.second) != nil,
+                  taken.isDisjoint(with: pair.ids) else { return false }
+            taken.formUnion(pair.ids)
+            return true
+        }
+        if pairs?.isEmpty == true { pairs = nil }
+
         let known = Set(groups.map(\.id))
         for i in tabs.indices {
+            if tabs[i].pinned { tabs[i].groupID = nil }
             if let groupID = tabs[i].groupID, !known.contains(groupID) { tabs[i].groupID = nil }
         }
-        tabs = sections.flatMap { section -> [BrowserTab] in
-            switch section {
-            case .tab(let tab): return [tab]
-            case .group(_, let members): return members
-            }
+        // The second half goes wherever the first one is.
+        for pair in pairs ?? [] {
+            guard let a = index(of: pair.first), let b = index(of: pair.second) else { continue }
+            tabs[b].groupID = tabs[a].groupID
+            tabs[b].isPinned = tabs[a].isPinned
         }
+        tabs = pinnedItems.flatMap(\.tabs) + sections.flatMap(\.tabs)
         let used = Set(tabs.compactMap(\.groupID))
         groups.removeAll { !used.contains($0.id) }
-        if tabs.isEmpty { tabs = [BrowserTab()] }
         if index(of: activeTabID) == nil { activeTabID = tabs[0].id }
-        if let pair = split, pair.count != 2 || pair[0] == pair[1] || pair.contains(where: { index(of: $0) == nil }) { split = nil }
     }
 
     // MARK: Tabs
@@ -159,7 +262,10 @@ struct Workspace: Codable, Identifiable, Equatable {
     @discardableResult
     mutating func closeTabs(_ ids: Set<UUID>) -> [BrowserTab] {
         let closed = tabs.filter { ids.contains($0.id) }
-        if ids.contains(activeTabID), let at = index(of: activeTabID) {
+        if let partner = pair(of: activeTabID)?.partner(of: activeTabID), ids.contains(activeTabID), !ids.contains(partner) {
+            // The other half stays and gets the whole screen.
+            activeTabID = partner
+        } else if ids.contains(activeTabID), let at = index(of: activeTabID) {
             let next = tabs[at...].first { !ids.contains($0.id) } ?? tabs[..<at].last { !ids.contains($0.id) }
             if let next { activeTabID = next.id }
         }
@@ -168,47 +274,108 @@ struct Workspace: Codable, Identifiable, Equatable {
         return closed
     }
 
-    /// Dropping a tab on another one puts it in that place and in that tab's group.
+    /// A tab with the one it shares the screen with, since they only move together.
+    private func whole(_ id: UUID) -> Set<UUID> { Set(pair(of: id)?.ids ?? [id]) }
+
+    /// Dropping a tab on another one puts it in that place, and in that tab's group or among the pinned ones.
     mutating func moveTab(_ id: UUID, onto targetID: UUID) {
-        guard id != targetID, let from = index(of: id), let to = index(of: targetID) else { return }
-        var tab = tabs.remove(at: from)
-        guard let target = index(of: targetID) else { return }
-        tab.groupID = tabs[target].groupID
+        let moving = whole(id), around = whole(targetID)
+        guard !moving.contains(targetID), let from = tabs.firstIndex(where: { moving.contains($0.id) }), let to = index(of: targetID) else { return }
+        let target = tabs[to]
+        var taken = tabs.filter { moving.contains($0.id) }
+        tabs.removeAll { moving.contains($0.id) }
+        for i in taken.indices {
+            taken[i].groupID = target.groupID
+            taken[i].isPinned = target.isPinned
+        }
         // Moving down lands after the target, moving up lands before it.
-        tabs.insert(tab, at: from < to ? target + 1 : target)
+        let at = from < to ? (tabs.lastIndex { around.contains($0.id) } ?? 0) + 1 : tabs.firstIndex { around.contains($0.id) } ?? 0
+        tabs.insert(contentsOf: taken, at: at)
         normalize()
     }
 
-    /// nil takes the tab out of its group and puts it at the end of the strip.
-    mutating func moveTab(_ id: UUID, toGroup groupID: UUID?) {
-        guard let from = index(of: id), tabs[from].groupID != groupID else { return }
-        var tab = tabs.remove(at: from)
-        tab.groupID = groupID
+    /// nil takes them out of their group and puts them at the end of the strip.
+    mutating func moveTabs(_ ids: Set<UUID>, toGroup groupID: UUID?) {
+        let ids = ids.reduce(into: Set<UUID>()) { $0.formUnion(whole($1)) }
+        var taken = tabs.filter { ids.contains($0.id) && ($0.groupID != groupID || $0.pinned) }
+        let moving = Set(taken.map(\.id))
+        tabs.removeAll { moving.contains($0.id) }
+        for i in taken.indices {
+            taken[i].groupID = groupID
+            taken[i].isPinned = nil
+        }
         if let groupID, let last = tabs.lastIndex(where: { $0.groupID == groupID }) {
-            tabs.insert(tab, at: last + 1)
+            tabs.insert(contentsOf: taken, at: last + 1)
         } else {
-            tabs.append(tab)
+            tabs += taken
         }
         normalize()
+    }
+
+    mutating func moveTab(_ id: UUID, toGroup groupID: UUID?) { moveTabs([id], toGroup: groupID) }
+
+    /// Pinned tabs go to the end of the pinned ones. An unpinned tab becomes the first normal one.
+    mutating func setPinned(_ id: UUID, _ on: Bool) {
+        let moving = whole(id)
+        var taken = tabs.filter { moving.contains($0.id) }
+        guard !taken.isEmpty else { return }
+        tabs.removeAll { moving.contains($0.id) }
+        for i in taken.indices {
+            taken[i].isPinned = on ? true : nil
+            taken[i].groupID = nil
+        }
+        tabs.insert(contentsOf: taken, at: tabs.firstIndex { !$0.pinned } ?? tabs.count)
+        normalize()
+    }
+
+    /// The tabs under this one in the strip, without pinned ones.
+    func below(_ id: UUID) -> Set<UUID> {
+        let own = whole(id)
+        guard let at = tabs.lastIndex(where: { own.contains($0.id) }) else { return [] }
+        return Set(tabs[(at + 1)...].filter { !$0.pinned }.map(\.id))
+    }
+
+    /// Every tab with the same address as another one. The tab on screen and pinned ones are kept, or else the first.
+    var duplicates: Set<UUID> {
+        var seen = Set(tabs.filter { $0.id == activeTabID || $0.pinned }.compactMap(\.url))
+        return Set(tabs.filter { tab in
+            guard let url = tab.url, !tab.pinned, tab.id != activeTabID else { return false }
+            return !seen.insert(url).inserted
+        }.map(\.id))
     }
 
     // MARK: Groups
 
+    /// The new group stands where the first of its tabs was, or right after the group that tab came from.
     @discardableResult
-    mutating func makeGroup(with tabID: UUID, name: String, color: GroupColor) -> UUID? {
-        guard let i = index(of: tabID) else { return nil }
+    mutating func makeGroup(with ids: Set<UUID>, name: String, color: GroupColor) -> UUID? {
+        let ids = ids.reduce(into: Set<UUID>()) { $0.formUnion(whole($1)) }
+        var taken = tabs.filter { ids.contains($0.id) }
+        guard let first = taken.first else { return nil }
         let group = TabGroup(name: name, color: color)
         groups.append(group)
-        // Taking a tab out of the middle of a group must not split that group.
-        if let old = tabs[i].groupID, let last = tabs.lastIndex(where: { $0.groupID == old }) {
-            var tab = tabs.remove(at: i)
-            tab.groupID = group.id
-            tabs.insert(tab, at: last)
-        } else {
-            tabs[i].groupID = group.id
+        var at = index(of: first.id) ?? 0
+        if let old = first.groupID, let last = tabs.lastIndex(where: { $0.groupID == old }) { at = last + 1 }
+        at -= tabs[..<at].filter { ids.contains($0.id) }.count
+        tabs.removeAll { ids.contains($0.id) }
+        for i in taken.indices {
+            taken[i].groupID = group.id
+            taken[i].isPinned = nil
         }
+        tabs.insert(contentsOf: taken, at: at)
         normalize()
         return group.id
+    }
+
+    /// Dropping a group on a tab or on another group. It never lands inside another group.
+    mutating func moveGroup(_ groupID: UUID, onto targetID: UUID) {
+        var order = sections
+        guard let from = order.firstIndex(where: { $0.id == groupID }),
+              let to = order.firstIndex(where: { section in section.id == targetID || section.tabs.contains { $0.id == targetID } }),
+              from != to else { return }
+        order.insert(order.remove(at: from), at: to)
+        tabs = tabs.filter(\.pinned) + order.flatMap(\.tabs)
+        normalize()
     }
 
     mutating func ungroup(_ groupID: UUID) {
@@ -254,18 +421,68 @@ struct Favorite: Codable, Identifiable, Equatable {
     var id = UUID()
     var url: String
     var title: String
+    /// nil is the top level.
+    var folderID: UUID?
+}
+
+struct FavoriteFolder: Codable, Identifiable, Hashable {
+    var id = UUID()
+    var name: String
+    var parentID: UUID?
+}
+
+/// A site that always opens in one workspace.
+struct SiteRule: Codable, Identifiable, Equatable {
+    var id = UUID()
+    /// A host such as example.com, which covers its subdomains, or an IP address.
+    var site: String
+    var workspaceID: UUID
+
+    /// The host in whatever was typed or pasted.
+    static func host(in text: String) -> String? {
+        let text = text.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !text.isEmpty, let host = URL(string: text.contains("://") ? text : "http://" + text)?.host(), !host.isEmpty else { return nil }
+        return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+    }
+
+    func covers(_ host: String) -> Bool {
+        let host = host.lowercased(), isAddress = site.allSatisfy { $0.isNumber || $0 == "." }
+        return host == site || (!isAddress && host.hasSuffix("." + site))
+    }
+}
+
+enum DownloadPlace: String, Codable, CaseIterable { case lindero, folder, ask }
+
+/// Folders that downloads can be sorted into.
+enum FileKind: String {
+    case pictures = "Pictures", videos = "Videos", music = "Music", documents = "Documents", archives = "Archives", apps = "Apps", other = "Other"
+
+    init(name: String) {
+        switch (name as NSString).pathExtension.lowercased() {
+        case "jpg", "jpeg", "png", "gif", "webp", "heic", "svg", "tif", "tiff", "bmp", "avif", "raw", "rw2": self = .pictures
+        case "mp4", "mov", "m4v", "mkv", "webm", "avi": self = .videos
+        case "mp3", "m4a", "flac", "wav", "aac", "ogg", "opus": self = .music
+        case "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "md", "csv", "rtf", "epub", "json", "pages", "numbers", "key": self = .documents
+        case "zip", "rar", "7z", "gz", "tar", "xz", "bz2": self = .archives
+        case "ipa", "tipa", "exe", "msi", "dmg", "pkg", "apk", "deb", "rpm", "appimage": self = .apps
+        default: self = .other
+        }
+    }
 }
 
 /// Buttons that can be shown in the top bar. All of them are in the menu too.
 enum BarItem: String, CaseIterable, Identifiable {
-    case extensions, favorites, history, downloads, split, share, find, newTab, reopenTab, zoomIn, zoomOut, mobileSite, print, pageOnly
+    case extensions, tabSearch, favorites, history, downloads, split, privateTab, screenshot, share, find, newTab, reopenTab, zoomIn, zoomOut, mobileSite, print, pageOnly
 
-    static let standard: [BarItem] = [.extensions, .favorites, .history, .downloads, .split, .pageOnly]
+    static let standard: [BarItem] = [.extensions, .tabSearch, .favorites, .history, .downloads, .split, .pageOnly]
     var id: String { rawValue }
 
     var title: String {
         switch self {
         case .extensions: return "Extensions"
+        case .tabSearch: return "Search tabs"
+        case .privateTab: return "New private tab"
+        case .screenshot: return "Screenshot"
         case .split: return "Split screen"
         case .favorites: return "Favorites"
         case .history: return "History"
@@ -285,6 +502,9 @@ enum BarItem: String, CaseIterable, Identifiable {
     var symbol: String {
         switch self {
         case .extensions: return "puzzlepiece.extension"
+        case .tabSearch: return "rectangle.stack"
+        case .privateTab: return "eyeglasses"
+        case .screenshot: return "camera.viewfinder"
         case .split: return "rectangle.split.2x1"
         case .favorites: return "star.square.on.square"
         case .history: return "clock.arrow.circlepath"
@@ -373,11 +593,24 @@ struct BrowserState: Codable, Equatable {
     var zoom: [String: Double]?
     /// Buttons in the top bar, in order. Plain text, so a name from a newer version can't make the file unreadable.
     var barItems: [String]?
+    var favoriteFolders: [FavoriteFolder]?
+    var siteRules: [SiteRule]?
+    /// false keeps what's typed from going to the search engine before Go is pressed.
+    var asksForSuggestions: Bool?
+    /// false stops the tab strip from opening under a mouse pointer.
+    var opensOnHover: Bool?
+    var downloadPlace: DownloadPlace?
+    var sortsDownloads: Bool?
+    var showsDownloadsWhenDone: Bool?
+    /// What was chosen for a site's camera and microphone: "camera" or "microphone", a space, the host. true is allowed.
+    var sitePermissions: [String: Bool]?
 
     var bar: [BarItem] {
         get { barItems?.compactMap(BarItem.init(rawValue:)) ?? BarItem.standard }
         set { barItems = newValue.map(\.rawValue) }
     }
+
+    // MARK: Favorites
 
     func isFavorite(_ url: String) -> Bool { favorites?.contains { $0.url == url } ?? false }
 
@@ -387,6 +620,73 @@ struct BrowserState: Codable, Equatable {
         } else {
             favorites = (favorites ?? []) + [Favorite(url: url, title: title)]
         }
+    }
+
+    func favorites(in folder: UUID?) -> [Favorite] { (favorites ?? []).filter { $0.folderID == folder } }
+    func folders(in folder: UUID?) -> [FavoriteFolder] { (favoriteFolders ?? []).filter { $0.parentID == folder } }
+
+    @discardableResult
+    mutating func addFolder(_ name: String, in parent: UUID?) -> UUID {
+        let new = FavoriteFolder(name: name, parentID: parent)
+        favoriteFolders = (favoriteFolders ?? []) + [new]
+        return new.id
+    }
+
+    /// The folder itself and everything below it.
+    func folderTree(_ id: UUID) -> Set<UUID> {
+        var found: Set<UUID> = [id], next = [id]
+        while let one = next.popLast() {
+            for folder in folders(in: one) where found.insert(folder.id).inserted { next.append(folder.id) }
+        }
+        return found
+    }
+
+    mutating func removeFolder(_ id: UUID) {
+        let gone = folderTree(id)
+        favorites?.removeAll { $0.folderID.map(gone.contains) ?? false }
+        favoriteFolders?.removeAll { gone.contains($0.id) }
+    }
+
+    /// Puts one folder's favorites in a new order. The others keep their places.
+    mutating func orderFavorites(in folder: UUID?, _ ids: [UUID]) {
+        guard let all = favorites else { return }
+        var queue = ids.compactMap { id in all.first { $0.id == id && $0.folderID == folder } }
+        guard queue.count == favorites(in: folder).count else { return }
+        favorites = all.map { $0.folderID == folder ? queue.removeFirst() : $0 }
+    }
+
+    func favorites(matching text: String) -> [Favorite] {
+        let words = text.lowercased().split(separator: " ")
+        return (favorites ?? []).filter { item in words.allSatisfy { (item.title + " " + item.url).lowercased().contains($0) } }
+    }
+
+    // MARK: Sites with a workspace of their own
+
+    func rule(for host: String) -> SiteRule? {
+        siteRules?.filter { $0.covers(host) }.max { $0.site.count < $1.site.count }
+    }
+
+    /// nil if there is no rule, or if the site is already where it belongs.
+    func workspaceWanted(for url: URL) -> UUID? {
+        guard !active.hidden, let wanted = url.host().flatMap(rule(for:))?.workspaceID,
+              wanted != activeWorkspaceID, workspaces.contains(where: { $0.id == wanted }) else { return nil }
+        return wanted
+    }
+
+    /// nil removes the rule.
+    mutating func setRule(for site: String, workspace: UUID?) {
+        siteRules?.removeAll { $0.site == site }
+        if let workspace { siteRules = (siteRules ?? []) + [SiteRule(site: site, workspaceID: workspace)] }
+        if siteRules?.isEmpty == true { siteRules = nil }
+    }
+
+    /// What may be written to disk: everything but private workspaces.
+    var withoutPrivate: BrowserState {
+        guard workspaces.contains(where: \.hidden) else { return self }
+        var copy = self
+        copy.workspaces.removeAll(where: \.hidden)
+        copy.normalize()
+        return copy
     }
 
     init() {
@@ -403,7 +703,13 @@ struct BrowserState: Codable, Equatable {
     }
 
     mutating func normalize() {
-        if workspaces.isEmpty { self = BrowserState() }
+        if workspaces.isEmpty {
+            // Settings and favorites stay.
+            let new = BrowserState()
+            workspaces = new.workspaces
+            activeWorkspaceID = new.activeWorkspaceID
+        }
+        if let rules = siteRules { siteRules = rules.filter { rule in workspaces.contains { $0.id == rule.workspaceID } } }
         for i in workspaces.indices { workspaces[i].normalize() }
         if !workspaces.contains(where: { $0.id == activeWorkspaceID }) { activeWorkspaceID = workspaces[0].id }
     }
@@ -419,27 +725,48 @@ struct BrowserState: Codable, Equatable {
 
     mutating func closeTabs(_ ids: Set<UUID>, in workspaceID: UUID) {
         guard let w = workspaces.firstIndex(where: { $0.id == workspaceID }) else { return }
-        for tab in workspaces[w].closeTabs(ids) {
+        let isHidden = workspaces[w].hidden
+        for tab in workspaces[w].closeTabs(ids) where !isHidden {
             if let url = tab.url {
-                recentlyClosed.append(ClosedTab(url: url, title: tab.title, workspaceID: workspaceID))
+                recentlyClosed.append(ClosedTab(url: url, title: tab.name, workspaceID: workspaceID))
             }
         }
         recentlyClosed = Array(recentlyClosed.suffix(25))
     }
 
-    mutating func reopenLastClosed() {
-        guard let last = recentlyClosed.popLast() else { return }
-        if workspaces.contains(where: { $0.id == last.workspaceID }) { activeWorkspaceID = last.workspaceID }
-        let id = active.addTab(url: last.url)
-        updateTab(id) { $0.title = last.title }
+    mutating func reopenLastClosed() { reopenClosed(at: recentlyClosed.count - 1) }
+
+    mutating func reopenClosed(at i: Int) {
+        guard recentlyClosed.indices.contains(i) else { return }
+        let closed = recentlyClosed.remove(at: i)
+        if workspaces.contains(where: { $0.id == closed.workspaceID }) { activeWorkspaceID = closed.workspaceID }
+        let id = active.addTab(url: closed.url)
+        updateTab(id) { $0.title = closed.title }
     }
 
-    mutating func moveTab(_ id: UUID, toWorkspace targetID: UUID) {
-        guard let from = workspaces.firstIndex(where: { $0.index(of: id) != nil }),
+    /// Pairs go along whole. Groups are left behind.
+    mutating func moveTabs(_ ids: Set<UUID>, toWorkspace targetID: UUID) {
+        guard let from = workspaces.firstIndex(where: { owner in owner.tabs.contains { ids.contains($0.id) } }),
+              let to = workspaces.firstIndex(where: { $0.id == targetID }), from != to else { return }
+        let pairs = (workspaces[from].pairs ?? []).filter { !ids.isDisjoint(with: $0.ids) }
+        var tabs = workspaces[from].closeTabs(ids.union(pairs.flatMap(\.ids)))
+        for i in tabs.indices { tabs[i].groupID = nil }
+        workspaces[to].tabs += tabs
+        workspaces[to].pairs = (workspaces[to].pairs ?? []) + pairs
+        workspaces[to].normalize()
+    }
+
+    mutating func moveTab(_ id: UUID, toWorkspace targetID: UUID) { moveTabs([id], toWorkspace: targetID) }
+
+    /// With its name, color and tabs.
+    mutating func moveGroup(_ groupID: UUID, toWorkspace targetID: UUID) {
+        guard let from = workspaces.firstIndex(where: { owner in owner.groups.contains { $0.id == groupID } }),
               let to = workspaces.firstIndex(where: { $0.id == targetID }), from != to,
-              var tab = workspaces[from].closeTabs([id]).first else { return }
-        tab.groupID = nil
-        workspaces[to].tabs.append(tab)
+              let group = workspaces[from].groups.first(where: { $0.id == groupID }) else { return }
+        let members = Set(workspaces[from].tabs.filter { $0.groupID == groupID }.map(\.id))
+        moveTabs(members, toWorkspace: targetID)
+        workspaces[to].groups.append(group)
+        for i in workspaces[to].tabs.indices where members.contains(workspaces[to].tabs[i].id) { workspaces[to].tabs[i].groupID = groupID }
         workspaces[to].normalize()
     }
 
@@ -469,8 +796,15 @@ struct EdgeExport: Codable, Equatable {
         var groups: [Group]
         var tabs: [Tab]
     }
+    /// A favorite, or a folder when it has children.
+    struct Bookmark: Codable, Equatable {
+        var title: String
+        var url: String?
+        var children: [Bookmark]?
+    }
     var kind: String
     var windows: [Window]
+    var favorites: [Bookmark]?
 
     static let expectedKind = "lindero-edge-export"
 }
@@ -503,13 +837,32 @@ extension BrowserState {
                 at = workspaces.count - 1
             }
             workspaces[at].tabs = tabs
+            workspaces[at].pairs = nil
             workspaces[at].groups = window.groups.compactMap { groups[$0.id] }
             workspaces[at].activeTabID = usable.firstIndex { $0.active == true }.map { tabs[$0].id } ?? tabs[0].id
             workspaces[at].normalize()
             result.workspaces += 1
             result.tabs += tabs.count
         }
+        if let favorites = export.favorites { add(favorites) }
         return result
+    }
+
+    /// They get a folder of their own, so importing again replaces them and never touches the ones made here.
+    private mutating func add(_ bookmarks: [EdgeExport.Bookmark]) {
+        let name = "From Edge"
+        if let old = folders(in: nil).first(where: { $0.name == name }) { removeFolder(old.id) }
+        add(bookmarks, to: addFolder(name, in: nil))
+    }
+
+    private mutating func add(_ list: [EdgeExport.Bookmark], to folder: UUID) {
+        for item in list {
+            if let children = item.children {
+                if !children.isEmpty { add(children, to: addFolder(item.title.isEmpty ? "Folder" : item.title, in: folder)) }
+            } else if let url = item.url, url.hasPrefix("http://") || url.hasPrefix("https://") {
+                favorites = (favorites ?? []) + [Favorite(url: url, title: item.title.isEmpty ? url : item.title, folderID: folder)]
+            }
+        }
     }
 }
 
@@ -591,5 +944,94 @@ enum AddressParser {
         // "3.5" is a search, "example.com" is an address.
         guard labels.count > 1, let last = labels.last, last.contains(where: \.isLetter) else { return engine.url(for: text) }
         return URL(string: "https://" + text)
+    }
+}
+
+// MARK: - Address bar suggestions
+
+struct Suggestion: Identifiable, Equatable {
+    enum Kind: Equatable {
+        /// Words from the search engine.
+        case search
+        case favorite, history
+        case tab(UUID, workspace: String)
+    }
+    var kind: Kind
+    var title: String
+    /// An address, or the words to search for.
+    var text: String
+
+    var id: String {
+        if case .tab(let id, _) = kind { return id.uuidString }
+        return "\(kind) \(text)"
+    }
+}
+
+enum Suggestions {
+    /// Open tabs, favorites and history that have every typed word. Best first, each address once.
+    static func local(_ typed: String, state: BrowserState, history: History, limit: Int = 6) -> [Suggestion] {
+        let text = typed.trimmingCharacters(in: .whitespaces).lowercased()
+        let words = text.split(separator: " ")
+        guard !words.isEmpty else { return [] }
+
+        /// Higher is better, nil is no match.
+        func score(_ title: String, _ url: String) -> Int? {
+            let title = title.lowercased(), plain = bare(url)
+            guard words.allSatisfy({ title.contains($0) || plain.contains($0) }) else { return nil }
+            if plain.hasPrefix(text) { return 3 }
+            if title.hasPrefix(text) || title.contains(" " + text) { return 2 }
+            return 1
+        }
+
+        var found: [(Suggestion, Int)] = []
+        var seen = Set<String>()
+        for workspace in state.workspaces where workspace.hidden == state.active.hidden {
+            for tab in workspace.tabs where tab.id != state.active.activeTabID {
+                guard let url = tab.url, let points = score(tab.name, url), seen.insert(bare(url)).inserted else { continue }
+                found.append((Suggestion(kind: .tab(tab.id, workspace: workspace.name), title: tab.name, text: url), points * 10 + 6))
+            }
+        }
+        for item in state.favorites ?? [] {
+            guard let points = score(item.title, item.url), seen.insert(bare(item.url)).inserted else { continue }
+            found.append((Suggestion(kind: .favorite, title: item.title, text: item.url), points * 10 + 5))
+        }
+        // A page visited on several days counts for more.
+        var days: [String: Int] = [:]
+        for visit in history.visits { days[visit.url, default: 0] += 1 }
+        for visit in history.visits {
+            guard let points = score(visit.title, visit.url), seen.insert(bare(visit.url)).inserted else { continue }
+            found.append((Suggestion(kind: .history, title: visit.title, text: visit.url), points * 10 + min(days[visit.url] ?? 1, 5)))
+        }
+        // Equals stay in order, so newer history is in front.
+        return found.enumerated().sorted { ($0.element.1, $1.offset) > ($1.element.1, $0.offset) }.prefix(limit).map(\.element.0)
+    }
+
+    /// An address the way people type it.
+    static func bare(_ url: String) -> String {
+        var text = url.lowercased()
+        for start in ["https://", "http://", "www."] where text.hasPrefix(start) { text.removeFirst(start.count) }
+        return text.hasSuffix("/") ? String(text.dropLast()) : text
+    }
+
+    /// Where a search engine answers with suggestions. All four use the same form.
+    static func address(for typed: String, engine: SearchEngine) -> URL? {
+        let base: String
+        switch engine {
+        case .google: base = "https://suggestqueries.google.com/complete/search?client=firefox&q="
+        case .bing: base = "https://api.bing.com/osjson.aspx?query="
+        case .duckDuckGo: base = "https://duckduckgo.com/ac/?type=list&q="
+        case .brave: base = "https://search.brave.com/api/suggest?q="
+        }
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~")
+        return typed.addingPercentEncoding(withAllowedCharacters: allowed).flatMap { URL(string: base + $0) }
+    }
+
+    /// ["typed", ["first", "second", …], …]
+    static func words(in data: Data) -> [String] {
+        // Google may answer in Latin-1 for this client.
+        let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) ?? ""
+        guard let all = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [Any], all.count > 1 else { return [] }
+        return all[1] as? [String] ?? []
     }
 }

@@ -2,11 +2,27 @@ import Combine
 import UIKit
 import WebKit
 
+/// WebKit's own view with one more entry in the menu for selected text.
+final class PageView: WKWebView {
+    var search: ((String) -> Void)?
+
+    override func buildMenu(with builder: any UIMenuBuilder) {
+        super.buildMenu(with: builder)
+        guard search != nil else { return }
+        let entry = UIAction(title: "Search in \(AppInfo.name)", image: UIImage(systemName: "magnifyingglass")) { [weak self] _ in
+            self?.evaluateJavaScript("String(getSelection())") { text, _ in
+                if let text = text as? String, !text.isEmpty { self?.search?(text) }
+            }
+        }
+        builder.insertSibling(UIMenu(options: .displayInline, children: [entry]), afterMenu: .standardEdit)
+    }
+}
+
 /// One loaded web page. Tabs that haven't been opened yet have none, so a long strip costs nothing.
 @MainActor
 final class WebTab: NSObject, ObservableObject {
     let id: UUID
-    let webView: WKWebView
+    let webView: PageView
     /// It was made with an extension's settings, so it can show that extension's pages.
     let isExtensionPage: Bool
     private weak var store: BrowserStore?
@@ -19,14 +35,17 @@ final class WebTab: NSObject, ObservableObject {
     @Published private(set) var isSecure = false
     @Published private(set) var failure: String?
     @Published private(set) var usesMobileSite = false
+    @Published private(set) var isPlayingSound = false
+    private var isWatchingSound = false
 
     private var watchers = Set<AnyCancellable>()
     private var lastRequest: URL?
     /// Hosts whose bad certificate the user accepted, until the app closes.
     private static var trustedHosts = Set<String>()
 
-    static func makeConfiguration() -> WKWebViewConfiguration {
+    static func makeConfiguration(data: WKWebsiteDataStore = .default()) -> WKWebViewConfiguration {
         let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = data
         configuration.allowsInlineMediaPlayback = true
         configuration.webExtensionController = Extensions.shared.controller
         configuration.userContentController = Extensions.shared.pageContent
@@ -42,12 +61,16 @@ final class WebTab: NSObject, ObservableObject {
         self.id = id
         self.store = store
         self.isExtensionPage = isExtensionPage
-        webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 1000, height: 700), configuration: configuration ?? Self.makeConfiguration())
+        webView = PageView(frame: CGRect(x: 0, y: 0, width: 1000, height: 700), configuration: configuration ?? Self.makeConfiguration())
         super.init()
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.allowsBackForwardNavigationGestures = true
         webView.isFindInteractionEnabled = true
+        webView.search = { [weak self] text in
+            guard let self, let store = self.store, let url = store.state.searchEngine.url(for: text) else { return }
+            store.openLink(url, from: self.id, activate: true)
+        }
         let refresh = UIRefreshControl()
         refresh.addAction(UIAction { [weak self, weak refresh] _ in
             self?.reload()
@@ -70,7 +93,7 @@ final class WebTab: NSObject, ObservableObject {
             store?.pageChanged(id, url: value, title: nil)
             Extensions.shared.pageChanged(id, .URL)
             // Sites that change the address without loading a page.
-            if !webView.isLoading { store?.visited(value, title: webView.title ?? "") }
+            if !webView.isLoading { store?.visited(value, title: webView.title ?? "", in: id) }
         }.store(in: &watchers)
         webView.publisher(for: \.title).sink { [weak self] value in
             guard let self, let value, !value.isEmpty else { return }
@@ -86,6 +109,31 @@ final class WebTab: NSObject, ObservableObject {
         webView.publisher(for: \.canGoBack).sink { [weak self] in self?.canGoBack = $0 }.store(in: &watchers)
         webView.publisher(for: \.canGoForward).sink { [weak self] in self?.canGoForward = $0 }.store(in: &watchers)
         webView.publisher(for: \.hasOnlySecureContent).sink { [weak self] in self?.isSecure = $0 }.store(in: &watchers)
+        if webView.responds(to: Selector((Self.soundKey))) {
+            isWatchingSound = true
+            webView.addObserver(self, forKeyPath: Self.soundKey, options: [], context: nil)
+        }
+    }
+
+    // MARK: Sound
+
+    // WebKit has both of these, but not among what Apple lists for app developers. Without them, muting does nothing.
+    private static let soundKey = "_isPlayingAudio"
+    private static let muteSelector = NSSelectorFromString("_setPageMuted:")
+    static let canMute = WKWebView.instancesRespond(to: muteSelector)
+
+    override nonisolated func observeValue(forKeyPath keyPath: String?, of object: Any?, change: [NSKeyValueChangeKey: Any]?,
+                                           context: UnsafeMutableRawPointer?) {
+        Task { @MainActor [weak self] in
+            guard let self, self.isWatchingSound else { return }
+            self.isPlayingSound = self.webView.value(forKey: Self.soundKey) as? Bool ?? false
+        }
+    }
+
+    func setMuted(_ muted: Bool) {
+        guard Self.canMute, let method = webView.method(for: Self.muteSelector) else { return }
+        typealias Mute = @convention(c) (AnyObject, Selector, UInt) -> Void
+        unsafeBitCast(method, to: Mute.self)(webView, Self.muteSelector, muted ? 1 : 0)
     }
 
     // MARK: Actions
@@ -150,6 +198,10 @@ final class WebTab: NSObject, ObservableObject {
 
     func close() {
         watchers.removeAll()
+        if isWatchingSound {
+            isWatchingSound = false
+            webView.removeObserver(self, forKeyPath: Self.soundKey)
+        }
         webView.stopLoading()
         webView.navigationDelegate = nil
         webView.uiDelegate = nil
@@ -157,7 +209,8 @@ final class WebTab: NSObject, ObservableObject {
     }
 
     private func fetchIcon() {
-        guard let page = webView.url else { return }
+        // Icons are kept on disk, which would show where someone has been.
+        guard let page = webView.url, store?.isPrivate(id) == false else { return }
         let script = """
         Array.from(document.querySelectorAll('link[rel~="icon"],link[rel="apple-touch-icon"]'))
           .filter(l => l.href && !l.href.startsWith('data:') && !/\\.svg($|\\?)/.test(l.href) && l.type !== 'image/svg+xml')
@@ -187,7 +240,21 @@ extension WebTab: WKNavigationDelegate {
             return (.cancel, preferences)
         }
         if action.shouldPerformDownload { return (.download, preferences) }
+        let isPage = scheme == "http" || scheme == "https"
+        // A middle click, or a click with Command or Control held down.
+        if isPage, action.navigationType == .linkActivated,
+           !action.buttonNumber.subtracting([.primary, .secondary]).isEmpty || !action.modifierFlags.isDisjoint(with: [.command, .control]) {
+            store?.openLink(target, from: id, activate: action.modifierFlags.contains(.shift))
+            return (.cancel, preferences)
+        }
         guard action.targetFrame?.isMainFrame == true else { return (.allow, preferences) }
+        // A jump within the same page stays where it is.
+        if isPage, action.navigationType == .linkActivated, let other = store?.halfForLinks(from: id),
+           target.fragment() == nil || Suggestions.bare(target.absoluteString).prefix(while: { $0 != "#" })
+            != Suggestions.bare(webView.url?.absoluteString ?? "").prefix(while: { $0 != "#" }) {
+            Task { store?.navigate(other, to: target) }
+            return (.cancel, preferences)
+        }
         if scheme != "about", isExtensionPage != (Extensions.shared.configuration(for: target) != nil) {
             // A link from an extension's page to the web, or the other way around.
             Task { store?.navigate(id, to: target) }
@@ -215,7 +282,7 @@ extension WebTab: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) { applyZoom() }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        if let url = webView.url { store?.visited(url, title: webView.title ?? "") }
+        if let url = webView.url { store?.visited(url, title: webView.title ?? "", in: id) }
         fetchIcon()
     }
 
@@ -297,6 +364,21 @@ extension WebTab: WKUIDelegate {
         return await Dialogs.ask(title: frame.securityOrigin.host, message: prompt, text: defaultText ?? "")
     }
 
+    func webView(_ webView: WKWebView, decideMediaCapturePermissionsFor origin: WKSecurityOrigin, initiatedBy frame: WKFrameInfo,
+                 type: WKMediaCaptureType) async -> WKPermissionDecision {
+        guard let store else { return .deny }
+        let kinds = type == .camera ? ["camera"] : type == .microphone ? ["microphone"] : ["camera", "microphone"]
+        let known = kinds.map { store.permission($0, for: origin.host) }
+        if known.contains(false) { return .deny }
+        if known.allSatisfy({ $0 == true }) { return .grant }
+        guard isActive else { return .deny }
+        let allowed = await Dialogs.confirm(title: "Let \(origin.host) use your \(kinds.joined(separator: " and "))?",
+                                            message: "You can change this later with the lock in the address bar.", yes: "Allow")
+        // Nothing about private tabs is remembered.
+        if !store.isPrivate(id) { for kind in kinds { store.setPermission(kind, for: origin.host, allowed) } }
+        return allowed ? .grant : .deny
+    }
+
     func webView(_ webView: WKWebView, contextMenuConfigurationFor element: WKContextMenuElementInfo) async -> UIContextMenuConfiguration? {
         guard let link = element.linkURL, link.scheme == "http" || link.scheme == "https" else { return nil }
         return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] suggested in
@@ -308,7 +390,16 @@ extension WebTab: WKUIDelegate {
                 guard let self else { return }
                 self.store?.openLink(link, from: self.id, activate: true)
             }
-            return UIMenu(children: [UIMenu(options: .displayInline, children: [open, show])] + suggested)
+            guard let self else { return UIMenu(children: suggested) }
+            let isSplit = self.store?.workspace.pair(of: self.id) != nil
+            let beside = UIAction(title: isSplit ? "Open in the other half" : "Open in split screen",
+                                  image: UIImage(systemName: "rectangle.split.2x1")) { _ in
+                self.store?.openBeside(link, from: self.id)
+            }
+            let hidden = UIAction(title: "Open in private tab", image: UIImage(systemName: "eyeglasses")) { _ in
+                self.store?.newPrivateTab(link)
+            }
+            return UIMenu(children: [UIMenu(options: .displayInline, children: [open, show, beside, hidden])] + suggested)
         }
     }
 }

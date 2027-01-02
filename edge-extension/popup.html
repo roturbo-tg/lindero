@@ -10,6 +10,8 @@
   p { margin: 0 0 14px; color: #b9c2cf; }
   label { display: block; margin-bottom: 6px; }
   input { width: 100%; box-sizing: border-box; padding: 9px 11px; font: inherit; color: inherit; background: #2f3b54; border: 1px solid #55627d; border-radius: 8px; }
+  .check { display: flex; align-items: center; gap: 9px; margin: 16px 0 0; }
+  .check input { width: 18px; height: 18px; accent-color: #ffc56b; }
   button { font: inherit; border: 0; border-radius: 8px; padding: 9px 14px; cursor: pointer; }
   .main { width: 100%; margin-top: 10px; background: #ffc56b; color: #14181f; font-weight: 600; }
   .plain { background: transparent; color: #cfe0ff; padding: 6px 4px; text-decoration: underline; }
@@ -32,6 +34,7 @@
 </form>
 <p id="message" role="status"></p>
 <ul id="kept"></ul>
+<label class="check"><input type="checkbox" id="favorites" checked> Include my favorites</label>
 <button class="main" id="save" disabled>Save the file for the iPad</button>
 <footer><button class="plain" id="log">Save the test log</button></footer>
 <script src="popup.js"></script>

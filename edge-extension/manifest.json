@@ -1,9 +1,9 @@
 {
   "manifest_version": 3,
   "name": "Lindero for Edge",
-  "description": "Saves the tabs and groups of your Edge workspaces to a file that the Lindero iPad browser can open.",
-  "version": "0.1",
-  "permissions": ["tabs", "tabGroups", "storage"],
+  "description": "Saves your Edge workspaces and favorites to a file that the Lindero iPad browser can open.",
+  "version": "0.2",
+  "permissions": ["tabs", "tabGroups", "storage", "bookmarks"],
   "icons": { "128": "icon.png" },
   "action": { "default_popup": "popup.html", "default_title": "Lindero" },
   "background": { "service_worker": "background.js" }

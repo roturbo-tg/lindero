@@ -10,6 +10,7 @@ struct PanelView: View {
         Group {
             switch panel {
             case .extensions: ExtensionsPanel()
+            case .tabSearch: TabSearchPanel()
             case .favorites: FavoritesPanel()
             case .history: HistoryPanel()
             case .downloads: DownloadsPanel()
@@ -56,6 +57,73 @@ struct PanelHeader<Extra: View>: View {
     }
 }
 
+struct SearchField: View {
+    @EnvironmentObject private var store: BrowserStore
+    let prompt: String
+    @Binding var text: String
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass").foregroundStyle(store.theme.muted)
+            TextField(prompt, text: $text).autocorrectionDisabled().textInputAutocapitalization(.never)
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 40)
+        .background(store.theme.field, in: Capsule())
+        .padding(.horizontal, 14)
+        .padding(.bottom, 6)
+    }
+}
+
+private struct PanelTitle: View {
+    @EnvironmentObject private var store: BrowserStore
+    let text: String
+    init(_ text: String) { self.text = text }
+    var body: some View {
+        Text(text).font(.system(size: 14, weight: .semibold)).foregroundStyle(store.theme.muted).lineLimit(1)
+            .padding(.horizontal, 18).padding(.top, 12).padding(.bottom, 4)
+    }
+}
+
+/// Every open tab in every workspace, and the ones closed last.
+private struct TabSearchPanel: View {
+    @EnvironmentObject private var store: BrowserStore
+    @State private var search = ""
+
+    private func fits(_ title: String, _ url: String?) -> Bool {
+        let all = (title + " " + (url ?? "")).lowercased()
+        return search.lowercased().split(separator: " ").allSatisfy { all.contains($0) }
+    }
+
+    var body: some View {
+        let workspaces = store.state.workspaces.map { ($0, $0.tabs.filter { $0.url != nil && fits($0.name + " " + $0.title, $0.url) }) }.filter { !$0.1.isEmpty }
+        let closed = Array(store.state.recentlyClosed.enumerated().reversed()).filter { fits($0.element.title, $0.element.url) }
+        let count = workspaces.reduce(0) { $0 + $1.1.count + 1 } + closed.count
+        VStack(spacing: 0) {
+            PanelHeader(title: "Search tabs") { EmptyView() }
+            SearchField(prompt: "Title or address", text: $search)
+            if count == 0 {
+                EmptyNote(text: search.isEmpty ? "No pages are open." : "Nothing found.")
+            } else {
+                PanelList(count: count) {
+                    ForEach(workspaces, id: \.0.id) { workspace, tabs in
+                        PanelTitle(workspace.name)
+                        ForEach(tabs) { tab in
+                            LinkRow(title: tab.name, url: tab.url ?? "", open: { store.panel = nil; store.reveal(tab.id) }) { store.closeTab(tab.id) }
+                        }
+                    }
+                    if !closed.isEmpty {
+                        PanelTitle("Recently closed")
+                        ForEach(closed, id: \.offset) { at, tab in
+                            LinkRow(title: tab.title, url: tab.url, open: { store.reopenClosed(at: at) })
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 private struct EmptyNote: View {
     @EnvironmentObject private var store: BrowserStore
     let text: String
@@ -71,11 +139,13 @@ private struct LinkRow: View {
     let title: String
     let url: String
     var time: Date?
-    let remove: () -> Void
+    /// nil opens the page.
+    var open: (() -> Void)?
+    var remove: (() -> Void)?
 
     var body: some View {
         HStack(spacing: 0) {
-            Button { if let target = URL(string: url) { store.open(target) } } label: {
+            Button { if let open { open() } else if let target = URL(string: url) { store.open(target) } } label: {
                 HStack(spacing: 12) {
                     TabIcon(tab: BrowserTab(title: title, url: url))
                     VStack(alignment: .leading, spacing: 2) {
@@ -90,7 +160,10 @@ private struct LinkRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            IconButton(symbol: "xmark", label: "Remove \(title)", size: 12, action: remove).foregroundStyle(store.theme.muted)
+            .hoverEffect(.highlight)
+            if let remove {
+                IconButton(symbol: "xmark", label: "Remove \(title)", size: 12, action: remove).foregroundStyle(store.theme.muted)
+            }
         }
         .padding(.trailing, 6)
     }
@@ -98,20 +171,169 @@ private struct LinkRow: View {
 
 private struct FavoritesPanel: View {
     @EnvironmentObject private var store: BrowserStore
+    @State private var folder: UUID?
+    @State private var search = ""
 
     var body: some View {
-        let favorites = store.state.favorites ?? []
+        let current = store.state.favoriteFolders?.first { $0.id == folder }
+        let isSearching = !search.trimmingCharacters(in: .whitespaces).isEmpty
+        let folders = isSearching ? [] : store.state.folders(in: current?.id)
+        let links = isSearching ? store.state.favorites(matching: search) : store.state.favorites(in: current?.id)
+        let isNew = (store.state.favorites ?? []).isEmpty && (store.state.favoriteFolders ?? []).isEmpty
         VStack(spacing: 0) {
-            PanelHeader(title: "Favorites") { EmptyView() }
-            if favorites.isEmpty {
+            PanelHeader(title: "Favorites") {
+                IconButton(symbol: "pencil", label: "Edit favorites", size: 16) { store.panel = nil; store.editor = .favorites }.disabled(isNew)
+            }
+            if isNew {
                 EmptyNote(text: "Tap the star in the address bar to keep a page here.")
             } else {
-                PanelList(count: favorites.count) {
-                    ForEach(favorites) { item in
-                        LinkRow(title: item.title, url: item.url) { store.removeFavorite(item.id) }
+                SearchField(prompt: "Search favorites", text: $search)
+                if let current, !isSearching {
+                    Button { folder = current.parentID } label: {
+                        Label(current.name, systemImage: "chevron.left").font(.system(size: 16, weight: .semibold)).lineLimit(1)
+                            .padding(.horizontal, 18).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+                if folders.isEmpty && links.isEmpty {
+                    EmptyNote(text: isSearching ? "Nothing found." : "This folder is empty.")
+                } else {
+                    PanelList(count: folders.count + links.count) {
+                        ForEach(folders) { item in
+                            Button { folder = item.id } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: "folder.fill").foregroundStyle(store.theme.tint).frame(width: 22)
+                                    Text(item.name).font(.system(size: 16)).lineLimit(1)
+                                    Spacer(minLength: 0)
+                                    Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(store.theme.muted)
+                                }
+                                .padding(.horizontal, 18).frame(height: 48).contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .hoverEffect(.highlight)
+                        }
+                        ForEach(links) { item in LinkRow(title: item.title, url: item.url) { store.removeFavorite(item.id) } }
                     }
                 }
             }
+        }
+    }
+}
+
+/// Renaming, sorting and moving favorites, one folder at a time.
+struct FavoritesEditor: View {
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            FolderEditor(folder: nil)
+                .navigationDestination(for: FavoriteFolder.self) { FolderEditor(folder: $0) }
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        }
+    }
+}
+
+private struct FolderEditor: View {
+    @EnvironmentObject private var store: BrowserStore
+    let folder: FavoriteFolder?
+    @State private var edited: Edited?
+    @State private var name = ""
+    @State private var address = ""
+
+    private enum Edited: Identifiable {
+        case link(Favorite), folder(FavoriteFolder), newFolder
+        var id: String {
+            switch self {
+            case .link(let item): return item.id.uuidString
+            case .folder(let item): return item.id.uuidString
+            case .newFolder: return "new"
+            }
+        }
+    }
+
+    var body: some View {
+        let folders = store.state.folders(in: folder?.id), links = store.state.favorites(in: folder?.id)
+        List {
+            Section {
+                ForEach(folders) { item in
+                    NavigationLink(value: item) { Label(item.name, systemImage: "folder") }
+                        .swipeActions { Button("Delete", role: .destructive) { store.removeFolder(item.id) } }
+                        .contextMenu {
+                            Button("Rename", systemImage: "pencil") { start(.folder(item)) }
+                            Menu("Move to", systemImage: "folder") { places(except: store.state.folderTree(item.id)) { place in store.updateFolder(item.id) { $0.parentID = place } } }
+                            Button("Delete with everything in it", systemImage: "trash", role: .destructive) { store.removeFolder(item.id) }
+                        }
+                }
+                Button("New folder", systemImage: "folder.badge.plus") { start(.newFolder) }
+            }
+            Section {
+                ForEach(links) { item in
+                    Button { start(.link(item)) } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.title).lineLimit(1)
+                            Text(Suggestions.bare(item.url)).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .contextMenu {
+                        Menu("Move to", systemImage: "folder") { places(except: []) { place in store.updateFavorite(item.id) { $0.folderID = place } } }
+                    }
+                }
+                .onMove { from, to in
+                    var order = links.map(\.id)
+                    order.move(fromOffsets: from, toOffset: to)
+                    store.orderFavorites(in: folder?.id, order)
+                }
+                .onDelete { at in at.map { links[$0].id }.forEach(store.removeFavorite) }
+            } footer: {
+                Text("Tap one to rename it. Hold and drag to sort, or hold for the menu to move it to a folder.")
+            }
+        }
+        .navigationTitle(folder?.name ?? "Favorites")
+        .navigationBarTitleDisplayMode(.inline)
+        .alert(title, isPresented: Binding(get: { edited != nil }, set: { if !$0 { edited = nil } }), presenting: edited) { item in
+            TextField("Name", text: $name)
+            if case .link = item { TextField("Address", text: $address).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL) }
+            Button("Cancel", role: .cancel) {}
+            Button("Save") { save(item) }
+        }
+    }
+
+    private var title: String {
+        switch edited {
+        case .link: return "Edit favorite"
+        case .folder: return "Rename folder"
+        default: return "New folder"
+        }
+    }
+
+    @ViewBuilder private func places(except hidden: Set<UUID>, pick: @escaping (UUID?) -> Void) -> some View {
+        Button("Favorites (top level)") { pick(nil) }
+        ForEach((store.state.favoriteFolders ?? []).filter { !hidden.contains($0.id) }) { place in Button(place.name) { pick(place.id) } }
+    }
+
+    private func start(_ item: Edited) {
+        switch item {
+        case .link(let item): name = item.title; address = item.url
+        case .folder(let item): name = item.name
+        case .newFolder: name = ""
+        }
+        edited = item
+    }
+
+    private func save(_ item: Edited) {
+        let text = name.trimmingCharacters(in: .whitespaces)
+        switch item {
+        case .link(let item):
+            let url = AddressParser.url(for: address, engine: store.state.searchEngine)?.absoluteString
+            store.updateFavorite(item.id) {
+                if !text.isEmpty { $0.title = text }
+                if let url { $0.url = url }
+            }
+        case .folder(let item): if !text.isEmpty { store.updateFolder(item.id) { $0.name = text } }
+        case .newFolder: if !text.isEmpty { store.addFolder(text, in: folder?.id) }
         }
     }
 }
@@ -153,15 +375,7 @@ private struct HistoryPanel: View {
                 .accessibilityLabel("Clear history")
                 .disabled(store.history.visits.isEmpty)
             }
-            HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass").foregroundStyle(store.theme.muted)
-                TextField("Search history", text: $search).autocorrectionDisabled().textInputAutocapitalization(.never)
-            }
-            .padding(.horizontal, 14)
-            .frame(height: 40)
-            .background(store.theme.field, in: Capsule())
-            .padding(.horizontal, 14)
-            .padding(.bottom, 6)
+            SearchField(prompt: "Search history", text: $search)
             if days.isEmpty {
                 EmptyNote(text: search.isEmpty ? "Pages you visit will be listed here." : "Nothing found.")
             } else {

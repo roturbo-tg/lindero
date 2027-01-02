@@ -5,6 +5,7 @@ struct TopBar: View {
     @EnvironmentObject private var store: BrowserStore
     @ObservedObject private var extensions = Extensions.shared
     @Binding var showsWorkspaces: Bool
+    @Binding var addressFrame: CGRect
 
     var body: some View {
         // The width decides how many of the chosen buttons fit beside a usable address bar.
@@ -53,6 +54,7 @@ struct TopBar: View {
             }
 
             address(theme)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("root")) } action: { addressFrame = $0 }
 
             ForEach(Array(buttons)) { ExtensionButton(item: $0) }
             ForEach(Array(items)) { item in
@@ -72,12 +74,16 @@ struct TopBar: View {
         let isFavorite = url.map(store.state.isFavorite) ?? false
         return HStack(spacing: 8) {
             if let page = store.activePage {
-                LockIcon(page: page)
+                Button { store.showsSite = true } label: { LockIcon(page: page) }
+                    .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
+                    .popover(isPresented: $store.showsSite) { SitePanel(page: page).environmentObject(store) }
             } else {
                 Image(systemName: "magnifyingglass").font(.system(size: 14, weight: .semibold))
             }
             AddressField(text: url ?? "", tabID: store.activeTabID,
-                         focusCount: store.focusAddress, muted: theme.muted) { store.go($0) }
+                         focusCount: store.focusAddress, blurCount: store.blurAddress, muted: theme.muted,
+                         typed: { store.addressTyped($0) }, go: { store.go($0) })
             if url != nil {
                 Button { store.toggleFavorite() } label: {
                     Image(systemName: isFavorite ? "star.fill" : "star")
@@ -90,7 +96,7 @@ struct TopBar: View {
                 .accessibilityLabel(isFavorite ? "Remove from favorites" : "Add to favorites")
             }
         }
-        .padding(.leading, 16)
+        .padding(.leading, store.activePage == nil ? 16 : 2)
         .padding(.trailing, url == nil ? 16 : 6)
         .frame(height: 40)
         .background(theme.field, in: Capsule())
@@ -102,7 +108,9 @@ struct TopBar: View {
         Menu {
             Section {
                 entry(.newTab)
+                entry(.privateTab)
                 entry(.reopenTab)
+                entry(.tabSearch)
             }
             Section {
                 entry(.extensions)
@@ -120,6 +128,7 @@ struct TopBar: View {
                     entry(.find)
                     if let url = page.url { ShareLink(item: url) }
                     entry(.print)
+                    entry(.screenshot)
                     entry(.mobileSite)
                     entry(.split)
                     entry(.pageOnly)
@@ -173,6 +182,7 @@ private struct BarButton: View {
         switch item {
         case .extensions: return store.panel == .extensions
         case .split: return store.workspace.visibleTabIDs.count > 1
+        case .tabSearch: return store.panel == .tabSearch
         case .favorites: return store.panel == .favorites
         case .history: return store.panel == .history
         case .downloads: return store.panel == .downloads
@@ -182,7 +192,7 @@ private struct BarButton: View {
 
     private var isAvailable: Bool {
         switch item {
-        case .find, .zoomIn, .zoomOut, .mobileSite, .print: return store.activePage != nil
+        case .find, .zoomIn, .zoomOut, .mobileSite, .print, .screenshot: return store.activePage != nil
         case .reopenTab: return !store.state.recentlyClosed.isEmpty
         default: return true
         }
@@ -213,7 +223,9 @@ private struct LockIcon: View {
         let isSafe = page.isExtensionPage || (page.isSecure && page.url?.scheme == "https")
         Image(systemName: isSafe ? "lock.fill" : "exclamationmark.triangle")
             .font(.system(size: 13, weight: .semibold))
-            .accessibilityLabel(isSafe ? "Secure connection" : "Not secure")
+            .frame(width: 38, height: 40)
+            .contentShape(Rectangle())
+            .accessibilityLabel(isSafe ? "Secure connection. About this site" : "Not secure. About this site")
     }
 }
 
@@ -222,7 +234,10 @@ private struct AddressField: UIViewRepresentable {
     let text: String
     let tabID: UUID
     let focusCount: Int
+    let blurCount: Int
     let muted: Color
+    /// nil when typing has ended.
+    let typed: (String?) -> Void
     let go: (String) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -230,6 +245,7 @@ private struct AddressField: UIViewRepresentable {
     func makeUIView(context: Context) -> UITextField {
         let field = UITextField()
         field.delegate = context.coordinator
+        field.addTarget(context.coordinator, action: #selector(Coordinator.changed), for: .editingChanged)
         field.font = .systemFont(ofSize: 16)
         field.textColor = .white
         field.keyboardType = .webSearch
@@ -257,7 +273,7 @@ private struct AddressField: UIViewRepresentable {
                 field.becomeFirstResponder()
                 field.selectAll(nil)
             }
-        } else if old.tabID != tabID, field.isFirstResponder {
+        } else if old.tabID != tabID || old.blurCount != blurCount, field.isFirstResponder {
             DispatchQueue.main.async { field.resignFirstResponder() }
         }
         if !field.isFirstResponder { field.text = Self.short(text) }
@@ -276,7 +292,12 @@ private struct AddressField: UIViewRepresentable {
             DispatchQueue.main.async { field.selectAll(nil) }
         }
 
-        func textFieldDidEndEditing(_ field: UITextField) { field.text = AddressField.short(parent.text) }
+        @objc func changed(_ field: UITextField) { parent.typed(field.text ?? "") }
+
+        func textFieldDidEndEditing(_ field: UITextField) {
+            field.text = AddressField.short(parent.text)
+            parent.typed(nil)
+        }
 
         func textFieldShouldReturn(_ field: UITextField) -> Bool {
             let typed = field.text ?? ""
@@ -284,5 +305,119 @@ private struct AddressField: UIViewRepresentable {
             parent.go(typed)
             return true
         }
+    }
+}
+
+// MARK: - Suggestions
+
+/// Hangs under the address bar while typing.
+struct SuggestionList: View {
+    @EnvironmentObject private var store: BrowserStore
+    let typed: String
+
+    var body: some View {
+        let found = Suggestions.local(typed, state: store.state, history: store.history)
+        let words = store.searchWords.map { Suggestion(kind: .search, title: $0, text: $0) }
+        if !typed.trimmingCharacters(in: .whitespaces).isEmpty, !(found + words).isEmpty {
+            VStack(spacing: 0) {
+                ForEach(found + words) { row($0) }
+            }
+            .padding(6)
+            .background(store.theme.menu, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .shadow(color: .black.opacity(0.45), radius: 22, y: 14)
+        }
+    }
+
+    private func row(_ item: Suggestion) -> some View {
+        Button { store.choose(item) } label: {
+            HStack(spacing: 12) {
+                icon(item).frame(width: 24)
+                Text(item.title).font(.system(size: 16)).lineLimit(1).layoutPriority(1)
+                if item.kind != .search {
+                    Text(Suggestions.bare(item.text)).font(.system(size: 14)).foregroundStyle(store.theme.muted).lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                if case .tab(_, let workspace) = item.kind {
+                    Text(workspace == store.workspace.name ? "Switch to tab" : "Switch to tab in \(workspace)")
+                        .font(.system(size: 13, weight: .semibold)).lineLimit(1).fixedSize()
+                        .padding(.horizontal, 10).padding(.vertical, 4)
+                        .background(store.theme.field, in: Capsule())
+                }
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 46)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .hoverEffect(.highlight)
+    }
+
+    @ViewBuilder private func icon(_ item: Suggestion) -> some View {
+        switch item.kind {
+        case .search: Image(systemName: "magnifyingglass").foregroundStyle(store.theme.muted)
+        case .history: Image(systemName: "clock").foregroundStyle(store.theme.muted)
+        case .favorite: Image(systemName: "star").foregroundStyle(store.theme.muted)
+        case .tab: TabIcon(tab: BrowserTab(title: item.title, url: item.text))
+        }
+    }
+}
+
+// MARK: - About this site
+
+/// Under the lock: the connection, what the site may use, and what it has stored.
+private struct SitePanel: View {
+    @EnvironmentObject private var store: BrowserStore
+    @ObservedObject var page: WebTab
+    @State private var asksToClear = false
+
+    var body: some View {
+        let host = page.url?.host() ?? ""
+        let site = SiteRule.host(in: host) ?? host
+        let isSafe = page.isSecure && page.url?.scheme == "https"
+        Form {
+            Section {
+                Label(isSafe ? "The connection is secure" : "The connection isn't secure", systemImage: isSafe ? "lock.fill" : "exclamationmark.triangle")
+                if !isSafe {
+                    Text("Others on the network could read what you send here. That's normal for a server at home.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            } header: {
+                Text(host).textCase(nil).font(.headline).foregroundStyle(.primary)
+            }
+            if !store.workspace.hidden, !host.isEmpty {
+                Section {
+                    permission("Camera", "camera", "camera", host)
+                    permission("Microphone", "microphone", "mic", host)
+                } footer: {
+                    Text("Location isn't listed, because iPadOS asks about it by itself.")
+                }
+                Section {
+                    Picker("Always open in", selection: Binding(get: { store.state.rule(for: host)?.workspaceID }, set: { new in
+                        store.setRule(for: store.state.rule(for: host)?.site ?? site, workspace: new)
+                    })) {
+                        Text("Any workspace").tag(UUID?.none)
+                        ForEach(store.state.workspaces.filter { !$0.hidden }) { Text($0.name).tag(UUID?.some($0.id)) }
+                    }
+                }
+            }
+            Section {
+                Button("Clear this site's data", role: .destructive) { asksToClear = true }
+                    .confirmationDialog("Clear \(host)'s data?", isPresented: $asksToClear, titleVisibility: .visible) {
+                        Button("Clear", role: .destructive) { store.showsSite = false; store.clearSite(host) }
+                    } message: {
+                        Text("This signs you out of it.")
+                    }
+            }
+        }
+        .frame(width: 380, height: 480)
+        .tint(store.theme.tint)
+    }
+
+    private func permission(_ title: String, _ kind: String, _ symbol: String, _ host: String) -> some View {
+        Picker(selection: Binding(get: { store.permission(kind, for: host) }, set: { store.setPermission(kind, for: host, $0) })) {
+            Text("Ask").tag(Bool?.none)
+            Text("Allow").tag(Bool?.some(true))
+            Text("Block").tag(Bool?.some(false))
+        } label: { Label(title, systemImage: symbol) }
     }
 }

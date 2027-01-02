@@ -6,6 +6,11 @@ struct RootView: View {
     @State private var showsWorkspaces = false
     /// Names are showing without being pinned, floating over the page.
     @State private var isFloating = false
+    /// A mouse pointer opened the names, so they go away again when it leaves.
+    @State private var isHovering = false
+    @State private var hoverTask: Task<Void, Never>?
+    /// Where the address bar is, so suggestions can hang under it.
+    @State private var addressFrame = CGRect.zero
 
     private var theme: Theme { store.theme }
     private var isPinned: Bool { store.state.isTabListPinned }
@@ -14,7 +19,7 @@ struct RootView: View {
     var body: some View {
         VStack(spacing: 0) {
             if !isFull {
-                TopBar(showsWorkspaces: $showsWorkspaces)
+                TopBar(showsWorkspaces: $showsWorkspaces, addressFrame: $addressFrame)
             }
             ZStack(alignment: .leading) {
                 PageArea()
@@ -23,7 +28,7 @@ struct RootView: View {
                     .ignoresSafeArea(.container, edges: isFull ? .all : [.bottom, .trailing])
                     // The strip moves smoothly over the page. The page itself changes width in one step, because web pages stutter otherwise.
                     .transaction { $0.animation = nil }
-                if isFloating && !isPinned && !isFull {
+                if isFloating && !isHovering && !isPinned && !isFull {
                     Color.black.opacity(0.38)
                         .ignoresSafeArea()
                         .onTapGesture { setFloating(false) }
@@ -33,13 +38,14 @@ struct RootView: View {
                         .zIndex(1)
                 }
                 if !isFull {
-                    TabStrip(isWide: isPinned || isFloating, toggle: toggleStrip, togglePin: togglePin, picked: { setFloating(false) })
+                    TabStrip(isWide: isPinned || isFloating, toggle: toggleStrip, togglePin: togglePin, picked: { if !isHovering { setFloating(false) } })
                         // The shadow belongs to the background alone, or every label would cast one too.
                         .background {
                             (isFloating ? theme.side : theme.bar)
                                 .shadow(color: .black.opacity(isFloating ? 0.35 : 0), radius: 17, x: 10)
                                 .ignoresSafeArea(.container, edges: [.bottom, .leading])
                         }
+                        .onHover(perform: hover)
                         .zIndex(2)
                 } else {
                     handle.zIndex(3)
@@ -64,6 +70,18 @@ struct RootView: View {
                 .padding(.top, 54)
             }
         }
+        .overlay(alignment: .topLeading) {
+            if let typed = store.typed, !isFull {
+                ZStack(alignment: .topLeading) {
+                    // Above the keyboard's reach there's still the page: a tap there stops typing.
+                    Color.clear.contentShape(Rectangle()).onTapGesture { store.stopTyping() }.padding(.top, 54)
+                    SuggestionList(typed: typed)
+                        .frame(width: max(addressFrame.width, 300))
+                        .offset(x: addressFrame.minX, y: addressFrame.maxY + 6)
+                }
+            }
+        }
+        .coordinateSpace(name: "root")
         .overlay(alignment: .bottom) { if store.notice == nil { StoreOffer() } }
         .overlay(alignment: .bottom) { noticeBar }
         .foregroundStyle(theme.text)
@@ -73,6 +91,7 @@ struct RootView: View {
         // Web pages move themselves out of the keyboard's way.
         .ignoresSafeArea(.keyboard)
         .animation(.easeOut(duration: 0.18), value: store.notice)
+        .onChange(of: store.picked == nil) { _, isDone in if !isPinned { isHovering = false; setFloating(!isDone) } }
         .onChange(of: isPinned) { if isPinned { isFloating = false } }
         .onChange(of: showsWorkspaces) { if showsWorkspaces { store.panel = nil } }
         .statusBarHidden(isFull || store.state.hidesStatusBar == true)
@@ -90,7 +109,25 @@ struct RootView: View {
         withAnimation(.easeOut(duration: 0.2)) { isFloating = on }
     }
 
+    private func hover(_ isOver: Bool) {
+        hoverTask?.cancel()
+        guard store.state.opensOnHover != false, !isPinned, store.picked == nil else { return }
+        // A short wait, so passing by on the way to something else doesn't open it.
+        hoverTask = Task {
+            try? await Task.sleep(for: .milliseconds(isOver ? 160 : 300))
+            guard !Task.isCancelled else { return }
+            if isOver, !isFloating {
+                isHovering = true
+                setFloating(true)
+            } else if !isOver, isHovering {
+                setFloating(false)
+                isHovering = false
+            }
+        }
+    }
+
     private func toggleStrip() {
+        isHovering = false
         withAnimation(.easeOut(duration: 0.2)) {
             if isPinned {
                 store.setTabListPinned(false)
@@ -114,6 +151,16 @@ struct RootView: View {
         case "tabs": isFloating = true
         case "extensions": store.panel = .extensions
         case "split": store.toggleSplit()
+        case "pair":
+            if let other = store.workspace.tabs.first(where: { $0.url != nil && $0.id != store.activeTabID }) { store.splitWith(other.id) }
+            isFloating = true
+        case "picking": store.startPicking(with: store.activeTabID)
+        case "search": store.panel = .tabSearch
+        case "typing": store.focusAddressBar(); Task { try? await Task.sleep(for: .seconds(6)); store.addressTyped("web") }
+        case "site": store.showsSite = true
+        case "private": store.newPrivateTab(URL(string: "https://example.com"))
+        case "screenshot": Task { try? await Task.sleep(for: .seconds(12)); store.takeScreenshot() }
+        case "editfavorites": store.editor = .favorites
         case "reload":
             // Keeps loading the page again until an extension has finished getting ready.
             Task {
@@ -180,7 +227,9 @@ struct RootView: View {
         ZStack {
             Button("New tab") { store.newTab() }.keyboardShortcut("t")
             Button("Reopen closed tab") { store.reopenClosedTab() }.keyboardShortcut("t", modifiers: [.command, .shift])
-            Button("Close tab") { store.closeTab(store.activeTabID) }.keyboardShortcut("w")
+            Button("Search tabs") { store.perform(.tabSearch) }.keyboardShortcut("a", modifiers: [.command, .shift])
+            Button("New private tab") { store.newPrivateTab() }.keyboardShortcut("n", modifiers: [.command, .shift])
+            Button("Close tab") { store.closeUnlessPinned(store.activeTabID) }.keyboardShortcut("w")
             Button("Address bar") { store.focusAddressBar() }.keyboardShortcut("l")
             Button("Reload") { store.activePage?.reload() }.keyboardShortcut("r")
             Button("Find") { store.activePage?.find() }.keyboardShortcut("f")

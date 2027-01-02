@@ -99,6 +99,8 @@ final class Extensions: NSObject, ObservableObject {
             // The same identity on every launch, or the extension would lose its settings.
             context.uniqueIdentifier = item.id
             if let base = URL(string: "webkit-extension://\(item.id)") { context.baseURL = base }
+            // Ads are blocked in private tabs too. Other extensions don't get to see those.
+            context.hasAccessToPrivateData = item.id == Self.adBlockerID
             context.isInspectable = true
             for permission in found.requestedPermissions { context.setPermissionStatus(.grantedExplicitly, for: permission) }
             for pattern in found.allRequestedMatchPatterns { context.setPermissionStatus(.grantedExplicitly, for: pattern) }
@@ -542,7 +544,7 @@ final class ExtensionWindow: NSObject, WKWebExtensionWindow {
     func activeTab(for context: WKWebExtensionContext) -> (any WKWebExtensionTab)? { workspace.flatMap { owner?.tab($0.activeTabID) } }
     func windowType(for context: WKWebExtensionContext) -> WKWebExtension.WindowType { .normal }
     func windowState(for context: WKWebExtensionContext) -> WKWebExtension.WindowState { .normal }
-    func isPrivate(for context: WKWebExtensionContext) -> Bool { false }
+    func isPrivate(for context: WKWebExtensionContext) -> Bool { workspace?.hidden == true }
     func frame(for context: WKWebExtensionContext) -> CGRect { UIScreen.main.bounds }
     func focus(for context: WKWebExtensionContext) async throws { owner?.store?.selectWorkspace(id) }
 }

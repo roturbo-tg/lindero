@@ -45,11 +45,11 @@ done
 
 # Things that need a tap, with the tab strip starting as icons.
 shot=5
-for view in tabs extensions split; do
+for view in tabs split pair picking search typing site private screenshot editfavorites settings; do
     xcrun simctl terminate "$device" $id
     sed -e 's/"isTabListPinned":true/"isTabListPinned":false/' Tests/state.json > "$folder/state.json"
     SIMCTL_CHILD_LINDERO_SHOW=$view xcrun simctl launch "$device" $id
-    sleep 25
+    sleep 22
     xcrun simctl io "$device" screenshot "build/shots/$shot-$view.png"
     alive || { echo "Closed by itself showing $view"; exit 1; }
     shot=$((shot + 1))

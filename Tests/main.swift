@@ -28,7 +28,7 @@ let b = w.addTab(url: "https://b.example")
 let c = w.addTab(url: "https://c.example")
 let d = w.addTab(url: "https://d.example")
 check(w.activeTabID == d, "new tab becomes active")
-let g = w.makeGroup(with: b, name: "G", color: .blue)!
+let g = w.makeGroup(with: [b], name: "G", color: .blue)!
 w.moveTab(d, toGroup: g)
 check(w.tabs.map(\.id) == [a, b, d, c], "a group stays together")
 check(w.sections.count == 3, "loose, group, loose")
@@ -43,7 +43,7 @@ w.moveTab(a, onto: e)
 check(w.tabs.map(\.id) == [b, e, a] && w.tabs[2].groupID == g, "moving down lands after, in the group")
 w.moveTab(a, onto: b)
 check(w.tabs.map(\.id) == [a, b, e], "moving up lands before")
-let g2 = w.makeGroup(with: b, name: "H", color: .red)!
+let g2 = w.makeGroup(with: [b], name: "H", color: .red)!
 check(w.tabs.map(\.id) == [a, e, b] && w.groups.count == 2, "new group from the middle of another")
 w.ungroup(g)
 check(w.groups.map(\.id) == [g2] && w.tabs.count == 3, "ungroup keeps the tabs")
@@ -126,7 +126,130 @@ check(p.visibleTabIDs == [p3], "another tab shows alone")
 p.activeTabID = p1
 check(p.visibleTabIDs == [p1, p2], "going back to a half shows both")
 p.closeTabs([p2])
-check(p.split == nil && p.visibleTabIDs == [p.activeTabID], "closing a half ends the split")
+check(p.pairs == nil && p.visibleTabIDs == [p.activeTabID], "closing a half ends the split")
+
+// Pairs: one row in the strip, moved and closed as a whole
+var q = Workspace(name: "Pairs", color: .blue, icon: "star")
+let q0 = q.tabs[0].id
+let q1 = q.addTab(url: "https://one.example"), q2 = q.addTab(url: "https://two.example"), q3 = q.addTab(url: "https://three.example")
+q.openSplit(q3, q1)
+check(q.tabs.map(\.id) == [q0, q2, q3, q1] && q.sections.count == 3, "the second half stands right after the first")
+q.moveTab(q1, onto: q0)
+check(q.tabs.map(\.id) == [q3, q1, q0, q2], "a pair moves whole, up")
+q.moveTab(q3, onto: q2)
+check(q.tabs.map(\.id) == [q0, q2, q3, q1], "and down")
+q.moveTab(q0, onto: q1)
+check(q.tabs.map(\.id) == [q2, q3, q1, q0], "nothing lands inside a pair")
+let qg = q.makeGroup(with: [q1], name: "G", color: .red)!
+check(q.tabs.filter { $0.groupID == qg }.map(\.id) == [q3, q1], "a pair is grouped whole")
+q.updatePair(of: q3) { $0.sendsLinks = true; ($0.first, $0.second) = ($0.second, $0.first) }
+check(q.visibleTabIDs == [q1, q3] && q.tabs.filter { $0.groupID == qg }.map(\.id) == [q1, q3], "swapped")
+q.activeTabID = q3
+q.closeTabs([q3])
+check(q.activeTabID == q1 && q.pairs == nil && q.tabs.contains { $0.id == q1 }, "closing a half shows the other one")
+let empty = q.addTab(url: nil, after: q1, activate: true)
+q.openSplit(q1, empty)
+q.fillHalf(empty, with: q2)
+check(q.visibleTabIDs == [q1, q2] && q.index(of: empty) == nil && q.activeTabID == q2, "an open tab fills the empty half")
+q.separate(q2)
+check(q.pairs == nil && q.tabs.count == 3, "separated tabs stay")
+var older = Workspace(name: "0.4", color: .blue, icon: "star")
+let o1 = older.tabs[0].id, o2 = older.addTab(url: "https://x.example")
+older.split = [o1, o2]
+older.splitShare = 0.3
+older.normalize()
+check(older.pairs == [TabPair(first: o1, second: o2, share: 0.3)] && older.split == nil, "a split saved by 0.4")
+
+// Pinned tabs
+var n = Workspace(name: "Pins", color: .blue, icon: "star")
+let n0 = n.tabs[0].id, n1 = n.addTab(url: "https://one.example"), n2 = n.addTab(url: "https://one.example"), n3 = n.addTab(url: "https://one.example")
+let ng = n.makeGroup(with: [n2, n3], name: "G", color: .red)!
+n.setPinned(n2, true)
+check(n.tabs.map(\.id) == [n2, n0, n1, n3] && n.tabs[0].groupID == nil && n.groups.count == 1, "pinned tabs are first and leave their group")
+check(n.pinnedItems.count == 1 && n.sections.count == 3, "and have a place of their own")
+n.activeTabID = n0
+check(n.duplicates == [n1, n3], "the pinned one of the duplicates is kept")
+check(n.below(n0) == [n1, n3] && n.below(n2) == [n0, n1, n3], "below")
+n.moveTab(n1, onto: n2)
+check(n.tabs[1].id == n1 || n.tabs[0].id == n1, "dropped among the pinned")
+check(n.tabs.filter(\.pinned).count == 2, "and pinned by that")
+n.setPinned(n2, false)
+check(n.tabs.first { !$0.pinned }?.id == n2, "unpinned goes to the top of the rest")
+n.moveTabs([n0, n2], toGroup: ng)
+check(n.tabs.filter { $0.groupID == ng }.count == 3, "several into a group")
+
+// Groups move whole
+var m = Workspace(name: "Groups", color: .blue, icon: "star")
+let m0 = m.tabs[0].id, m1 = m.addTab(url: "https://1.example"), m2 = m.addTab(url: "https://2.example"), m3 = m.addTab(url: "https://3.example")
+let mg = m.makeGroup(with: [m1], name: "A", color: .red)!, mh = m.makeGroup(with: [m3], name: "B", color: .blue)!
+m.moveGroup(mh, onto: m1)
+check(m.tabs.map(\.id) == [m0, m3, m1, m2] && m.groups.count == 2, "in front of a group, never inside it")
+m.moveGroup(mg, onto: m2)
+check(m.tabs.map(\.id) == [m0, m3, m2, m1], "past a tab")
+var two = BrowserState()
+two.workspaces = [m, Workspace(name: "Target", color: .red, icon: "star")]
+two.activeWorkspaceID = m.id
+two.moveGroup(mg, toWorkspace: two.workspaces[1].id)
+check(two.workspaces[1].groups.map(\.name) == ["A"] && two.workspaces[1].tabs.last?.id == m1 && two.workspaces[1].tabs.last?.groupID == mg, "to another workspace with its name")
+check(two.workspaces[0].groups.map(\.id) == [mh], "and gone from the first")
+
+// Private workspaces are never written down
+var v = BrowserState()
+var secret = Workspace(name: "Private", color: .purple, icon: "star")
+secret.isPrivate = true
+v.workspaces.append(secret)
+v.activeWorkspaceID = secret.id
+let hiddenTab = v.active.addTab(url: "https://secret.example")
+check(v.withoutPrivate.workspaces.count == 1 && v.withoutPrivate.activeWorkspaceID == v.workspaces[0].id, "left out of saves")
+v.closeTabs([hiddenTab], in: secret.id)
+check(v.recentlyClosed.isEmpty, "and of the closed tabs")
+
+// Favorites in folders
+var k = BrowserState()
+let outer = k.addFolder("Outer", in: nil), inner = k.addFolder("Inner", in: outer)
+k.favorites = [Favorite(url: "https://1.example", title: "One"), Favorite(url: "https://2.example", title: "Two", folderID: inner), Favorite(url: "https://3.example", title: "Three")]
+k.orderFavorites(in: nil, k.favorites(in: nil).reversed().map(\.id))
+check(k.favorites!.map(\.title) == ["Three", "Two", "One"], "one folder's order")
+check(k.favorites(matching: "two example").count == 1, "search looks in every folder")
+k.removeFolder(outer)
+check(k.favorites!.map(\.title) == ["Three", "One"] && k.favoriteFolders!.isEmpty, "a folder goes with what's in it")
+
+// Sites with a workspace of their own
+check(SiteRule.host(in: "https://www.Example.com/a") == "example.com" && SiteRule.host(in: "192.168.1.10:8096") == "192.168.1.10", "host")
+check(SiteRule.host(in: " ") == nil, "no host")
+var r = BrowserState()
+let server = Workspace(name: "Server", color: .green, icon: "star")
+r.workspaces.append(server)
+r.setRule(for: "192.168.1.10", workspace: server.id)
+r.setRule(for: "example.com", workspace: server.id)
+r.setRule(for: "mail.example.com", workspace: r.workspaces[0].id)
+check(r.workspaceWanted(for: URL(string: "http://192.168.1.10:8096/web")!) == server.id, "any port")
+check(r.workspaceWanted(for: URL(string: "http://2.192.168.1.10/")!) == nil, "addresses have no subdomains")
+check(r.workspaceWanted(for: URL(string: "https://shop.example.com/")!) == server.id, "subdomain")
+check(r.workspaceWanted(for: URL(string: "https://mail.example.com/")!) == nil, "the closer rule wins, and it's already there")
+check(r.workspaceWanted(for: URL(string: "https://notexample.com/")!) == nil, "other site")
+r.activeWorkspaceID = server.id
+r.deleteWorkspace(server.id)
+check(r.siteRules?.count == 1, "rules go with their workspace")
+
+// Suggestions
+var t = BrowserState()
+let open1 = t.active.addTab(url: "https://www.jellyfin.org/docs")
+t.updateTab(open1) { $0.title = "Jellyfin docs" }
+t.active.addTab()
+t.favorites = [Favorite(url: "https://jellyfin.org/docs/", title: "Same page"), Favorite(url: "https://jelly.example/", title: "Jam")]
+var seenPages = History()
+seenPages.add(url: "https://other.example/jellyfish", title: "Sea", date: noon)
+seenPages.add(url: "https://jellyfin.org/blog", title: "Blog", date: noon)
+let hints = Suggestions.local("jelly", state: t, history: seenPages)
+check(hints.map(\.text) == ["https://www.jellyfin.org/docs", "https://jelly.example/", "https://jellyfin.org/blog", "https://other.example/jellyfish"], "order, each page once: \(hints.map(\.text))")
+check(Suggestions.local("  ", state: t, history: seenPages).isEmpty, "nothing typed")
+check(Suggestions.words(in: Data(#"["ca",["cats","cars"],[],{"x":1}]"#.utf8)) == ["cats", "cars"], "search engine's answer")
+check(Suggestions.words(in: Data("<html>".utf8)).isEmpty, "not an answer")
+check(Suggestions.address(for: "a&b c", engine: .google)?.absoluteString.hasSuffix("q=a%26b%20c") == true, "escaped")
+
+// Downloads by kind
+check(FileKind(name: "Movie.MKV") == .videos && FileKind(name: "Lindero.ipa") == .apps && FileKind(name: "README") == .other, "kinds")
 
 // Import from Edge
 let export = try JSONDecoder().decode(EdgeExport.self, from: Data(contentsOf: URL(fileURLWithPath: "Tests/edge-export.json")))
@@ -139,6 +262,10 @@ check(i.workspaces[1].color == .red && i.workspaces[1].icon == "\u{1F600}", "loo
 check(i.workspaces[1].groups.map(\.name) == ["TOOLS", "Group"] && i.workspaces[1].groups.map(\.color) == [.cyan, .pink], "groups and colors")
 check(!i.workspaces[1].groups[1].isOpen, "collapsed groups stay collapsed")
 check(i.workspaces[1].activeTab?.url == "https://b.example/", "active tab")
+check(i.favorites?.map(\.title) == ["F1", "F2"] && i.folders(in: nil).map(\.name) == ["From Edge"], "favorites")
+i.toggleFavorite(url: "https://mine.example/", title: "Mine")
+i.add(export)
+check(i.favorites?.count == 3 && i.favorites(in: nil).map(\.title) == ["Mine"], "importing again replaces only what came from Edge")
 
 // Chrome extensions
 let someID = "ddkjiahejlhfcafbddmgiahcphecmpfh"

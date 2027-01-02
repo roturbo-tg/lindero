@@ -16,6 +16,18 @@ async function readWindow() {
   };
 }
 
+// Everything in Edge's favorites, folders included.
+async function readFavorites() {
+  const simple = (node) => node.children ? { title: node.title, children: node.children.map(simple) } : { title: node.title, url: node.url };
+  const [root] = await chrome.bookmarks.getTree();
+  return root.children.map(simple);
+}
+
+// Favorites alone are worth a file too.
+let hasKept = false;
+const allowSave = () => { $("save").disabled = !hasKept && !$("favorites").checked; };
+$("favorites").onchange = allowSave;
+
 const isPage = (tab) => /^https?:/.test(tab.url);
 const plural = (n, word = "tab") => `${n} ${word}${n === 1 ? "" : "s"}`;
 const key = (w) => w.groups.map((g) => g.title).sort().join("\n");
@@ -37,7 +49,8 @@ async function show() {
     row.append(text, remove);
     return row;
   }));
-  $("save").disabled = kept.length === 0;
+  hasKept = kept.length > 0;
+  allowSave();
   return kept;
 }
 
@@ -63,7 +76,9 @@ $("form").onsubmit = async (event) => {
 
 $("save").onclick = async () => {
   const { kept = [] } = await chrome.storage.local.get("kept");
-  download("lindero-from-edge.json", { kind: "lindero-edge-export", windows: kept });
+  const file = { kind: "lindero-edge-export", windows: kept };
+  if ($("favorites").checked) file.favorites = await readFavorites();
+  download("lindero-from-edge.json", file);
   say("Saved to your downloads. Put it on the iPad and open it from Lindero's Settings.");
 };
 

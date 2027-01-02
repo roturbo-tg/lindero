@@ -38,7 +38,7 @@ enum Storage {
         let day = Date().formatted(.iso8601.year().month().day())
         let file = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("\(AppInfo.name) backup \(day).json")
-        guard let data = try? JSONEncoder().encode(state), (try? data.write(to: file, options: .atomic)) != nil else { return nil }
+        guard let data = try? JSONEncoder().encode(state.withoutPrivate), (try? data.write(to: file, options: .atomic)) != nil else { return nil }
         return file
     }
 
@@ -57,9 +57,37 @@ enum Storage {
         return .backup(state)
     }
 
+    // MARK: Daily copies
+
+    struct DailyCopy: Identifiable {
+        let file: URL
+        let date: Date
+        var id: URL { file }
+    }
+
+    private static let dayFormat = Date.ISO8601FormatStyle(timeZone: .current).year().month().day()
+
+    /// The first time each day, with what was there at that moment. A week of them is kept.
+    static func keepDailyCopy(_ state: BrowserState) {
+        let file = folder("Daily").appendingPathComponent(Date().formatted(dayFormat) + ".json")
+        // An empty browser isn't worth a day's copy.
+        guard !FileManager.default.fileExists(atPath: file.path), state.workspaces.contains(where: { $0.tabs.contains { $0.url != nil } }),
+              let data = try? JSONEncoder().encode(state.withoutPrivate) else { return }
+        try? data.write(to: file, options: .atomic)
+        for old in dailyCopies().dropFirst(7) { try? FileManager.default.removeItem(at: old.file) }
+    }
+
+    /// Newest first.
+    static func dailyCopies() -> [DailyCopy] {
+        let files = (try? FileManager.default.contentsOfDirectory(at: folder("Daily"), includingPropertiesForKeys: nil)) ?? []
+        return files.compactMap { file in
+            (try? Date(file.deletingPathExtension().lastPathComponent, strategy: dayFormat)).map { DailyCopy(file: file, date: $0) }
+        }.sorted { $0.date > $1.date }
+    }
+
     /// Kept in case a restore was a mistake.
     static func keepCopyBeforeRestore(_ state: BrowserState) {
-        try? JSONEncoder().encode(state).write(to: root.appendingPathComponent("state-before-restore.json"), options: .atomic)
+        try? JSONEncoder().encode(state.withoutPrivate).write(to: root.appendingPathComponent("state-before-restore.json"), options: .atomic)
     }
 
     private static let stateFile = root.appendingPathComponent("state.json")
@@ -79,7 +107,7 @@ enum Storage {
     }
 
     static func save(_ state: BrowserState) {
-        guard let data = try? JSONEncoder().encode(state) else { return }
+        guard let data = try? JSONEncoder().encode(state.withoutPrivate) else { return }
         try? data.write(to: stateFile, options: .atomic)
     }
 
