@@ -28,5 +28,5 @@ if (what === "make") {
   const wanted = { first: "1 2 3 4", second: "4 2 5 3", third: "4 2 5 3 mine" }[step];
   const groups = space?.groups.map((g) => g.name).join(), own = Object.values(doc.w).map((w) => w.n).join();
   console.log(`${step}: iPad ${here}, server ${there}, groups ${groups}, workspaces ${own}, color ${space?.color}`);
-  process.exit(here === wanted && there === wanted && groups === "Tools" && own.split(",").length === 3 ? 0 : 1);
+  process.exit(here === wanted && there === wanted && groups === "Tools" && own === "From the PC" ? 0 : 1);
 }
