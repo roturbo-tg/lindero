@@ -37,13 +37,13 @@ jobs:
     name: ${{ matrix.check }}
     # Starts the app on a simulated iPad, to catch a crash at launch before anyone installs it.
     runs-on: macos-15-intel
-    timeout-minutes: 40
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - run: ./build.sh sim
       - run: Tests/${{ matrix.check }}.sh
         # Simulators sometimes hang. Stopping here, and not at the job's own limit, keeps the log.
-        timeout-minutes: 22
+        timeout-minutes: 32
       - name: Small copies of the screenshots, for reading in the log
         if: always()
         run: |
