@@ -501,7 +501,7 @@ extension Extensions: WKWebExtensionControllerDelegate {
     private func helpLinks(in action: WKWebExtension.Action, _ popup: UIViewController) async {
         for wait in [50, 150, 300, 600, 1000, 2000] {
             try? await Task.sleep(for: .milliseconds(wait))
-            guard let page = action.popupWebView, self.popup === popup else { return }
+            guard self.popup === popup, !popup.isBeingDismissed, let page = action.popupWebView else { return }
             _ = try? await page.evaluateJavaScript("""
             if (!window.linderoLinks && /^(http|webkit-ext)/.test(location.href)) {
               window.linderoLinks = true;
@@ -523,7 +523,8 @@ extension Extensions: WKWebExtensionControllerDelegate {
     private func fitPopup(_ popup: UIViewController, of action: WKWebExtension.Action, id: String) async {
         for wait in [150, 250, 400, 700, 1200, 2000] {
             try? await Task.sleep(for: .milliseconds(wait))
-            guard popup.viewIfLoaded?.window != nil, let page = action.popupWebView,
+            // Asking a closed pop-up for its page would load it again, out of sight.
+            guard self.popup === popup, !popup.isBeingDismissed, popup.viewIfLoaded?.window != nil, let page = action.popupWebView,
                   let size = try? await page.evaluateJavaScript("""
                   [Math.max(document.documentElement.scrollWidth, document.body ? document.body.scrollWidth : 0),
                    Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0)]

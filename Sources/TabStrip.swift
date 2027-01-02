@@ -470,10 +470,9 @@ private struct WidthHandle: View {
         Color.clear
             .frame(width: 18)
             .overlay(alignment: .trailing) {
-                Capsule().fill(store.theme.muted.opacity(start == nil ? 0.45 : 1)).frame(width: 4, height: 44).padding(.trailing, 2)
+                Capsule().fill(store.theme.muted.opacity(start == nil ? 0.7 : 1)).frame(width: 4, height: 48).padding(.trailing, 2)
             }
             .contentShape(Rectangle())
-            .offset(x: 4)
             .hoverEffect(.highlight)
             .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .global)
                 .onChanged { drag in
