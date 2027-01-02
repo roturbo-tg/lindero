@@ -181,7 +181,8 @@ extension SyncDoc {
             var placed = Set(ids).subtracting(kept)
             for (at, id) in ids.enumerated() {
                 let tab = current.tabs[id]!, old = shadow.tabs[id], moved = !kept.contains(id)
-                guard old != tab || moved || t[id] == nil || t[id]?.d == true else { continue }
+                // Unchanged here but closed elsewhere stays closed.
+                guard old != tab || moved || t[id] == nil else { continue }
                 // In another workspace it has to be opened there, as if it were new.
                 let isBack = t[id] == nil || t[id]?.d == true || t[id]?.w != w
                 let order = moved || t[id] == nil ? place(after: at == 0 ? nil : ids[at - 1], in: w, except: placed) : t[id]!.o
