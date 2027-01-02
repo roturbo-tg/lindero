@@ -43,9 +43,9 @@ final class WebTab: NSObject, ObservableObject {
     /// Hosts whose bad certificate the user accepted, until the app closes.
     private static var trustedHosts = Set<String>()
 
-    static func makeConfiguration(data: WKWebsiteDataStore = .default()) -> WKWebViewConfiguration {
+    static func makeConfiguration(data: WKWebsiteDataStore? = nil) -> WKWebViewConfiguration {
         let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = data
+        if let data { configuration.websiteDataStore = data }
         configuration.allowsInlineMediaPlayback = true
         configuration.webExtensionController = Extensions.shared.controller
         configuration.userContentController = Extensions.shared.pageContent

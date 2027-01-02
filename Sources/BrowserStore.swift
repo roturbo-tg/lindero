@@ -635,8 +635,8 @@ final class BrowserStore: ObservableObject {
         guard let page = activePage else { return }
         show(Notice(text: "Saving the whole page…"))
         Task {
-            guard let pdf = try? await page.webView.pdf() else { return show(Notice(text: "Couldn't save this page")) }
-            let data = asPicture ? await Task.detached { Screenshots.picture(of: pdf) }.value : pdf
+            guard let pdf: Data = try? await page.webView.pdf() else { return show(Notice(text: "Couldn't save this page")) }
+            let data: Data? = asPicture ? await Task.detached { Screenshots.picture(of: pdf) }.value : pdf
             guard let data else { return show(Notice(text: "This page is too long for a picture. Try PDF instead.")) }
             saveFile(data, name: page.webView.title ?? "", ending: asPicture ? "png" : "pdf")
         }
@@ -828,7 +828,7 @@ final class BrowserStore: ObservableObject {
     enum SiteData: CaseIterable {
         case history, logins, cache
 
-        var types: Set<String> {
+        @MainActor var types: Set<String> {
             let cache: Set<String> = [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache, WKWebsiteDataTypeFetchCache,
                                       WKWebsiteDataTypeOfflineWebApplicationCache]
             switch self {

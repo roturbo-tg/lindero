@@ -109,7 +109,7 @@ private struct TabSearchPanel: View {
                     ForEach(workspaces, id: \.0.id) { workspace, tabs in
                         PanelTitle(workspace.name)
                         ForEach(tabs) { tab in
-                            LinkRow(title: tab.name, url: tab.url ?? "", open: { store.panel = nil; store.reveal(tab.id) }) { store.closeTab(tab.id) }
+                            LinkRow(title: tab.name, url: tab.url ?? "", open: { store.panel = nil; store.reveal(tab.id) }, remove: { store.closeTab(tab.id) })
                         }
                     }
                     if !closed.isEmpty {
@@ -212,7 +212,7 @@ private struct FavoritesPanel: View {
                             .buttonStyle(.plain)
                             .hoverEffect(.highlight)
                         }
-                        ForEach(links) { item in LinkRow(title: item.title, url: item.url) { store.removeFavorite(item.id) } }
+                        ForEach(links) { item in LinkRow(title: item.title, url: item.url, remove: { store.removeFavorite(item.id) }) }
                     }
                 }
             }
@@ -385,7 +385,7 @@ private struct HistoryPanel: View {
                             .font(.system(size: 14, weight: .semibold)).foregroundStyle(store.theme.muted)
                             .padding(.horizontal, 18).padding(.top, 12).padding(.bottom, 4)
                         ForEach(day.visits) { visit in
-                            LinkRow(title: visit.title, url: visit.url, time: visit.date) { store.removeVisit(visit.id) }
+                            LinkRow(title: visit.title, url: visit.url, time: visit.date, remove: { store.removeVisit(visit.id) })
                         }
                     }
                 }
