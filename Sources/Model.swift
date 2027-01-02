@@ -480,7 +480,7 @@ enum FileKind: String {
 enum BarItem: String, CaseIterable, Identifiable {
     case extensions, tabSearch, favorites, history, downloads, split, privateTab, screenshot, share, find, newTab, reopenTab, zoomIn, zoomOut, mobileSite, print, pageOnly
 
-    static let standard: [BarItem] = [.extensions, .tabSearch, .favorites, .history, .downloads, .split, .pageOnly]
+    static let standard: [BarItem] = [.extensions, .split, .favorites, .history, .downloads, .pageOnly]
     var id: String { rawValue }
 
     var title: String {

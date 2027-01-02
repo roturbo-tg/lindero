@@ -160,6 +160,16 @@ struct RootView: View {
         case "site": store.showsSite = true
         case "private": store.newPrivateTab(URL(string: "https://example.com"))
         case "screenshot": Task { try? await Task.sleep(for: .seconds(12)); store.takeScreenshot() }
+        case "wholepage":
+            Task {
+                try? await Task.sleep(for: .seconds(12))
+                store.saveWholePage(asPicture: true)
+                store.saveWholePage(asPicture: false)
+            }
+        case "download":
+            store.set(\.sortsDownloads, true)
+            store.set(\.showsDownloadsWhenDone, true)
+            store.open(URL(string: "https://github.com/roturbo-tg/lindero/releases/download/v0.4.1/Lindero.ipa")!)
         case "editfavorites": store.editor = .favorites
         case "reload":
             // Keeps loading the page again until an extension has finished getting ready.

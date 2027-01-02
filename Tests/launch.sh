@@ -55,4 +55,46 @@ for view in tabs split pair picking search typing site private screenshot editfa
     shot=$((shot + 1))
 done
 
+# Pinned, renamed and muted tabs, and favorites in folders.
+xcrun simctl terminate "$device" $id
+python3 - build/pinned.json <<'PY'
+import json, sys
+state = json.load(open("Tests/state.json"))
+space = state["workspaces"][0]
+for number, name in enumerate(["developer.apple.com", "github.com", "webkit.org", "example.org", "example.net", "www.swift.org"]):
+    space["tabs"].insert(0, {"id": f"00000000-0000-0000-0000-0000000000D{number}", "title": name, "url": f"https://{name}/", "isPinned": True})
+space["tabs"][-2].update(customTitle="My own name for this tab", isMuted=True)
+top, inner = "00000000-0000-0000-0000-0000000000E1", "00000000-0000-0000-0000-0000000000E2"
+state["favoriteFolders"] = [{"id": top, "name": "Server"}, {"id": inner, "name": "Inside", "parentID": top}]
+state["favorites"] = [{"id": f"00000000-0000-0000-0000-0000000000F{n}", "title": t, "url": f"https://{t}.example/", **({"folderID": f} if f else {})}
+                      for n, (t, f) in enumerate([("one", None), ("two", top), ("three", inner), ("four", None)])]
+json.dump(state, open(sys.argv[1], "w"))
+PY
+for view in none favorites editfavorites; do
+    xcrun simctl terminate "$device" $id 2> /dev/null || true
+    cp build/pinned.json "$folder/state.json"
+    SIMCTL_CHILD_LINDERO_SHOW=$view xcrun simctl launch "$device" $id
+    sleep 20
+    xcrun simctl io "$device" screenshot "build/shots/$shot-pinned-$view.png"
+    alive || { echo "Closed by itself with pinned tabs, showing $view"; exit 1; }
+    shot=$((shot + 1))
+done
+
+# Files: a download sorted by kind, and a whole page as picture and PDF.
+files="$(xcrun simctl get_app_container "$device" $id data)/Documents/Downloads"
+for view in download wholepage; do
+    xcrun simctl terminate "$device" $id
+    cp Tests/state.json "$folder/state.json"
+    SIMCTL_CHILD_LINDERO_SHOW=$view xcrun simctl launch "$device" $id
+    sleep 45
+    xcrun simctl io "$device" screenshot "build/shots/$shot-$view.png"
+    alive || { echo "Closed by itself during $view"; exit 1; }
+    shot=$((shot + 1))
+done
+find "$files" -type f -exec ls -l {} +
+[ -s "$files/Apps/Lindero.ipa" ] || { echo "The download isn't in its folder"; exit 1; }
+find "$files" -name '*.png' -size +10k | grep -q . || { echo "No picture of the whole page"; exit 1; }
+find "$files" -name '*.pdf' -size +3k | grep -q . || { echo "No PDF of the whole page"; exit 1; }
+find "$files" -name '*.png' -exec cp {} "build/shots/$shot-whole-page.png" \;
+
 echo "Launch checks passed"
