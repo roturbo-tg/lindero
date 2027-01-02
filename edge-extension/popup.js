@@ -95,5 +95,4 @@ $("log").onclick = async () => {
   // A workspace kept before is recognised by its groups, so its name doesn't have to be typed again.
   const known = here.groups.length ? kept.find((w) => key(w) === key(here)) : null;
   $("name").value = known ? known.name : "";
-  $("name").focus();
 })();

@@ -1,10 +1,12 @@
 {
   "manifest_version": 3,
   "name": "Lindero for Edge",
-  "description": "Saves your Edge workspaces and favorites to a file that the Lindero iPad browser can open.",
-  "version": "0.2",
-  "permissions": ["tabs", "tabGroups", "storage", "bookmarks"],
+  "description": "Keeps Edge workspaces in step with the Lindero iPad browser, through your own server or a file.",
+  "version": "0.3",
+  "minimum_chrome_version": "120",
+  "permissions": ["tabs", "tabGroups", "storage", "bookmarks", "idle", "alarms"],
+  "optional_host_permissions": ["http://*/*", "https://*/*"],
   "icons": { "128": "icon.png" },
   "action": { "default_popup": "popup.html", "default_title": "Lindero" },
-  "background": { "service_worker": "background.js" }
+  "background": { "service_worker": "background.js", "type": "module" }
 }

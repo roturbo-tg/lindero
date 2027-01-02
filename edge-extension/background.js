@@ -1,5 +1,6 @@
-// Only watches. It writes down what Edge tells extensions when workspaces are opened, switched and closed,
-// which decides how syncing can work. Nothing leaves this computer.
+import "./sync.js";
+
+// Below is the test log: what Edge tells extensions when workspaces are opened, switched and closed. It never leaves this computer.
 const LIMIT = 400;
 let queue = Promise.resolve();
 

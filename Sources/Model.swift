@@ -28,9 +28,25 @@ struct TabPair: Codable, Equatable {
     var isStacked: Bool?
     /// Links tapped in the first half open in the second.
     var sendsLinks: Bool?
+    /// The one that was brought in. It stands beside the other in the strip, and nil means the second.
+    var guest: UUID?
+    /// Where the guest was before. nil if it was opened in the split.
+    var guestHome: TabHome?
 
     var ids: [UUID] { [first, second] }
     func partner(of id: UUID) -> UUID? { id == first ? second : id == second ? first : nil }
+}
+
+/// A tab's place in the strip, so it can go back there.
+struct TabHome: Codable, Equatable {
+    /// The tab above it. nil is the top.
+    var after: UUID?
+    /// Used when the tab above it is gone too.
+    var index: Int
+    var group: TabGroup?
+    var isPinned: Bool?
+    /// Set if it shared the screen.
+    var pair: TabPair?
 }
 
 enum GroupColor: String, Codable, CaseIterable {
@@ -116,37 +132,81 @@ struct Workspace: Codable, Identifiable, Equatable {
         normalize()
     }
 
-    /// Whoever they shared the screen with before becomes a normal tab.
-    mutating func openSplit(_ first: UUID, _ second: UUID) {
+    /// Whoever they shared the screen with before becomes a normal tab. `guest` is the one that comes along, the second if not given.
+    /// A guest that is new has no place to go back to.
+    mutating func openSplit(_ first: UUID, _ second: UUID, guest: UUID? = nil, isNew: Bool = false) {
         guard first != second, index(of: first) != nil, index(of: second) != nil else { return }
-        pairs = (pairs ?? []).filter { !$0.ids.contains(first) && !$0.ids.contains(second) } + [TabPair(first: first, second: second)]
+        separate(first)
+        separate(second)
+        let guest = guest ?? second
+        pairs = (pairs ?? []) + [TabPair(first: first, second: second, guest: guest, guestHome: isNew ? nil : home(of: guest))]
         activeTabID = second
         normalize()
     }
 
-    /// Both stay as normal tabs.
+    /// Both stay as normal tabs, and the one that was brought in goes back to its place.
     mutating func separate(_ id: UUID) {
+        guard let pair = pair(of: id) else { return }
         pairs?.removeAll { $0.partner(of: id) != nil }
+        if let guest = pair.guest, let home = pair.guestHome, let tab = tabs.first(where: { $0.id == guest }) { place(tab, at: home) }
         normalize()
+    }
+
+    /// Whether closing this half closes its tab too. One that had a place of its own before the split only leaves the screen.
+    func closesWithHalf(_ id: UUID) -> Bool {
+        guard let pair = pair(of: id) else { return true }
+        return tabs.first { $0.id == id }?.url == nil || (pair.guest == id && pair.guestHome == nil)
+    }
+
+    /// Takes a half off the screen. The other one gets all of it.
+    mutating func leaveSplit(_ id: UUID) {
+        guard let partner = pair(of: id)?.partner(of: id) else { return }
+        separate(id)
+        activeTabID = partner
     }
 
     /// Puts an open tab in a half that was still empty.
     mutating func fillHalf(_ empty: UUID, with id: UUID) {
-        guard var pair = pair(of: empty), pair.partner(of: id) == nil, index(of: id) != nil else { return }
-        pairs?.removeAll { $0.partner(of: empty) != nil || $0.partner(of: id) != nil }
-        if pair.first == empty {
-            // The pair stays where its other half is.
-            if let other = tabs.first(where: { $0.id == pair.second }), let i = index(of: id) {
-                tabs[i].groupID = other.groupID
-                tabs[i].isPinned = other.isPinned
-            }
-            pair.first = id
-        } else {
-            pair.second = id
-        }
+        guard pair(of: empty) != nil, pair(of: empty)?.partner(of: id) == nil, index(of: id) != nil else { return }
+        separate(id)
+        guard var pair = pair(of: empty) else { return }
+        pairs?.removeAll { $0.partner(of: empty) != nil }
+        pair.guest = id
+        pair.guestHome = home(of: id, ignoring: [empty])
+        if pair.first == empty { pair.first = id } else { pair.second = id }
         pairs = (pairs ?? []) + [pair]
         if activeTabID == empty { activeTabID = id }
         tabs.removeAll { $0.id == empty }
+        normalize()
+    }
+
+    /// Where a tab is now. Tabs that are about to go as well can't be what it's remembered by.
+    func home(of id: UUID, ignoring others: Set<UUID> = []) -> TabHome? {
+        guard let at = index(of: id) else { return nil }
+        return TabHome(after: tabs[..<at].last { !others.contains($0.id) }?.id, index: at, group: groups.first { $0.id == tabs[at].groupID },
+                       isPinned: tabs[at].isPinned, pair: pair(of: id))
+    }
+
+    /// Puts a tab in a place it had before, with its group if that is gone by now. Follow with `normalize`.
+    private mutating func place(_ tab: BrowserTab, at home: TabHome) {
+        var tab = tab
+        tabs.removeAll { $0.id == tab.id }
+        tab.isPinned = home.isPinned
+        tab.groupID = home.group?.id
+        if let group = home.group, !groups.contains(where: { $0.id == group.id }) { groups.append(group) }
+        let at = home.after == nil ? 0 : home.after.flatMap(index(of:)).map { $0 + 1 } ?? min(home.index, tabs.count)
+        tabs.insert(tab, at: at)
+    }
+
+    /// Brings closed tabs back to where they were.
+    mutating func bringBack(_ closed: [BrowserTab], homes: [TabHome]) {
+        // From the last to the first, because tabs closed together remember the same tab above them.
+        for (tab, home) in zip(closed, homes).reversed() {
+            place(tab, at: home)
+            if let pair = home.pair, let partner = pair.partner(of: tab.id), index(of: partner) != nil, self.pair(of: partner) == nil {
+                pairs = (pairs ?? []) + [pair]
+            }
+        }
         normalize()
     }
 
@@ -216,14 +276,15 @@ struct Workspace: Codable, Identifiable, Equatable {
             if tabs[i].pinned { tabs[i].groupID = nil }
             if let groupID = tabs[i].groupID, !known.contains(groupID) { tabs[i].groupID = nil }
         }
-        // The second half goes wherever the first one is.
+        // The guest goes wherever its host is.
         for pair in pairs ?? [] {
-            guard let from = index(of: pair.second) else { continue }
-            var second = tabs.remove(at: from)
-            guard let at = index(of: pair.first) else { continue }
-            second.groupID = tabs[at].groupID
-            second.isPinned = tabs[at].isPinned
-            tabs.insert(second, at: at + 1)
+            let moves = pair.guest == pair.first ? pair.first : pair.second
+            guard let from = index(of: moves), let host = pair.partner(of: moves) else { continue }
+            var guest = tabs.remove(at: from)
+            guard let at = index(of: host) else { continue }
+            guest.groupID = tabs[at].groupID
+            guest.isPinned = tabs[at].isPinned
+            tabs.insert(guest, at: moves == pair.first ? at : at + 1)
         }
         tabs = pinnedItems.flatMap(\.tabs) + sections.flatMap(\.tabs)
         let used = Set(tabs.compactMap(\.groupID))
@@ -296,6 +357,37 @@ struct Workspace: Codable, Identifiable, Equatable {
         }
         // Moving down lands after the target, moving up lands before it.
         let at = from < to ? (tabs.lastIndex { around.contains($0.id) } ?? 0) + 1 : tabs.firstIndex { around.contains($0.id) } ?? 0
+        tabs.insert(contentsOf: taken, at: at)
+        normalize()
+    }
+
+    /// Dropping a tab above or below another one, as the line in the strip shows it.
+    mutating func moveTab(_ id: UUID, beside targetID: UUID, below: Bool) {
+        let moving = whole(id), around = whole(targetID)
+        guard moving.isDisjoint(with: around), let target = tabs.first(where: { $0.id == targetID }) else { return }
+        var taken = tabs.filter { moving.contains($0.id) }
+        tabs.removeAll { moving.contains($0.id) }
+        for i in taken.indices {
+            taken[i].groupID = target.groupID
+            taken[i].isPinned = target.isPinned
+        }
+        let at = below ? (tabs.lastIndex { around.contains($0.id) } ?? 0) + 1 : tabs.firstIndex { around.contains($0.id) } ?? 0
+        tabs.insert(contentsOf: taken, at: at)
+        normalize()
+    }
+
+    /// Outside any group: right above one, or at the very end.
+    mutating func moveTab(_ id: UUID, above groupID: UUID?) {
+        let moving = whole(id)
+        var taken = tabs.filter { moving.contains($0.id) }
+        // The group may go with its last tab, so its place is looked up first.
+        let others = tabs.filter { !moving.contains($0.id) }
+        let at = groupID.flatMap { group in others.firstIndex { $0.groupID == group } } ?? others.count
+        for i in taken.indices {
+            taken[i].groupID = nil
+            taken[i].isPinned = nil
+        }
+        tabs = others
         tabs.insert(contentsOf: taken, at: at)
         normalize()
     }
@@ -380,6 +472,21 @@ struct Workspace: Codable, Identifiable, Equatable {
               let to = order.firstIndex(where: { section in section.id == targetID || section.tabs.contains { $0.id == targetID } }),
               from != to else { return }
         order.insert(order.remove(at: from), at: to)
+        tabs = tabs.filter(\.pinned) + order.flatMap(\.tabs)
+        normalize()
+    }
+
+    /// Above or below a loose tab or another group, or at the very end.
+    mutating func moveGroup(_ groupID: UUID, beside targetID: UUID?, below: Bool) {
+        var order = sections
+        guard let from = order.firstIndex(where: { $0.id == groupID }) else { return }
+        let group = order.remove(at: from)
+        if let targetID {
+            guard let to = order.firstIndex(where: { section in section.id == targetID || section.tabs.contains { $0.id == targetID } }) else { return }
+            order.insert(group, at: below ? to + 1 : to)
+        } else {
+            order.append(group)
+        }
         tabs = tabs.filter(\.pinned) + order.flatMap(\.tabs)
         normalize()
     }
@@ -478,14 +585,15 @@ enum FileKind: String {
 
 /// Buttons that can be shown in the top bar. All of them are in the menu too.
 enum BarItem: String, CaseIterable, Identifiable {
-    case extensions, tabSearch, favorites, history, downloads, split, privateTab, screenshot, share, find, newTab, reopenTab, zoomIn, zoomOut, mobileSite, print, pageOnly
+    case extensions, closeTab, tabSearch, favorites, history, downloads, split, privateTab, screenshot, share, find, newTab, reopenTab, zoomIn, zoomOut, mobileSite, print, pageOnly
 
-    static let standard: [BarItem] = [.extensions, .split, .favorites, .history, .downloads, .pageOnly]
+    static let standard: [BarItem] = [.extensions, .closeTab, .split, .favorites, .history, .downloads, .pageOnly]
     var id: String { rawValue }
 
     var title: String {
         switch self {
         case .extensions: return "Extensions"
+        case .closeTab: return "Close tab"
         case .tabSearch: return "Search tabs"
         case .privateTab: return "New private tab"
         case .screenshot: return "Screenshot"
@@ -508,6 +616,7 @@ enum BarItem: String, CaseIterable, Identifiable {
     var symbol: String {
         switch self {
         case .extensions: return "puzzlepiece.extension"
+        case .closeTab: return "xmark.square"
         case .tabSearch: return "rectangle.stack"
         case .privateTab: return "eyeglasses"
         case .screenshot: return "camera.viewfinder"
@@ -569,8 +678,12 @@ struct History: Codable, Equatable {
 enum ExternalLink {
     static func webAddress(in url: URL) -> URL? {
         if isWeb(url) { return url }
-        guard url.scheme?.lowercased() == "lindero",
-              let value = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "url" })?.value,
+        guard url.scheme?.lowercased() == "lindero" else { return nil }
+        // Redirect apps and shortcuts don't always escape the address, and then everything after url= belongs to it.
+        let whole = url.absoluteString
+        if let start = whole.range(of: "url=http", options: .caseInsensitive), whole[start.upperBound...].hasPrefix("://") || whole[start.upperBound...].hasPrefix("s://"),
+           let target = URL(string: String(whole[whole.index(start.lowerBound, offsetBy: 4)...])), isWeb(target) { return target }
+        guard let value = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "url" })?.value,
               let target = URL(string: value), isWeb(target) else { return nil }
         return target
     }
@@ -580,10 +693,56 @@ enum ExternalLink {
     }
 }
 
+/// Something that was closed: a tab, a whole group, or a workspace.
 struct ClosedTab: Codable, Equatable {
+    /// Empty for groups and workspaces.
     var url: String
     var title: String
     var workspaceID: UUID
+    /// Everything below is missing in what 0.5 and older saved.
+    var tabs: [BrowserTab]?
+    var homes: [TabHome]?
+    var group: TabGroup?
+    var workspace: Workspace?
+    /// Where the workspace was in the list.
+    var place: Int?
+
+    /// Tab IDs in here, whose page histories have to be kept.
+    var tabIDs: [UUID] { (tabs ?? workspace?.tabs ?? []).map(\.id) }
+    /// For the list: how much comes back. nil for a single tab.
+    var detail: String? {
+        let count = (workspace?.tabs ?? tabs ?? []).filter { $0.url != nil }.count
+        if workspace != nil { return count == 1 ? "Workspace, 1 tab" : "Workspace, \(count) tabs" }
+        return group == nil ? nil : "Group, \(count) tabs"
+    }
+}
+
+/// What a swipe from the edge of the screen does.
+enum EdgeSwipe: String, CaseIterable {
+    case tabs, back, forward, search, nothing
+
+    var title: String {
+        switch self {
+        case .tabs: return "Show the tabs"
+        case .back: return "Go back"
+        case .forward: return "Go forward"
+        case .search: return "Search tabs"
+        case .nothing: return "Nothing"
+        }
+    }
+}
+
+/// What a swipe along the address bar does.
+enum BarSwipe: String, CaseIterable {
+    case nothing, tabs, workspaces
+
+    var title: String {
+        switch self {
+        case .nothing: return "Nothing"
+        case .tabs: return "Next or previous tab"
+        case .workspaces: return "Next or previous workspace"
+        }
+    }
 }
 
 struct BrowserState: Codable, Equatable {
@@ -610,6 +769,23 @@ struct BrowserState: Codable, Equatable {
     var showsDownloadsWhenDone: Bool?
     /// What was chosen for a site's camera and microphone: "camera" or "microphone", a space, the host. true is allowed.
     var sitePermissions: [String: Bool]?
+    /// How wide the tab strip is with names.
+    var stripWidth: Double?
+    /// The icons go away too, until they're asked for.
+    var hidesStrip: Bool?
+    var barAtBottom: Bool?
+    /// The address bar makes room while scrolling down.
+    var hidesBarOnScroll: Bool?
+    /// The X on a half of a split closes its tab for good, as in Edge.
+    var closesHalves: Bool?
+    /// Plain text, like `barItems`.
+    var leftSwipe: String?
+    var rightSwipe: String?
+    var barSwipe: String?
+
+    var onLeftSwipe: EdgeSwipe { leftSwipe.flatMap(EdgeSwipe.init(rawValue:)) ?? .tabs }
+    var onRightSwipe: EdgeSwipe { rightSwipe.flatMap(EdgeSwipe.init(rawValue:)) ?? .nothing }
+    var onBarSwipe: BarSwipe { barSwipe.flatMap(BarSwipe.init(rawValue:)) ?? .nothing }
 
     var bar: [BarItem] {
         get { barItems?.compactMap(BarItem.init(rawValue:)) ?? BarItem.standard }
@@ -729,25 +905,49 @@ struct BrowserState: Codable, Equatable {
         }
     }
 
+    static let closedLimit = 200
+
+    /// Whole groups are remembered as one, other tabs one by one.
     mutating func closeTabs(_ ids: Set<UUID>, in workspaceID: UUID) {
         guard let w = workspaces.firstIndex(where: { $0.id == workspaceID }) else { return }
-        let isHidden = workspaces[w].hidden
-        for tab in workspaces[w].closeTabs(ids) where !isHidden {
-            if let url = tab.url {
-                recentlyClosed.append(ClosedTab(url: url, title: tab.name, workspaceID: workspaceID))
+        let before = workspaces[w]
+        workspaces[w].closeTabs(ids)
+        guard !before.hidden else { return }
+        for section in before.pinnedItems.map(StripSection.item) + before.sections {
+            let gone = section.tabs.filter { ids.contains($0.id) }
+            var parts = gone.map { [$0] }, group: TabGroup?
+            if case .group(let whole, _) = section, gone.count > 1, gone.count == section.tabs.count { parts = [gone]; group = whole }
+            for part in parts {
+                guard part.contains(where: { $0.url != nil }) else { continue }
+                recentlyClosed.append(ClosedTab(url: group == nil ? part[0].url ?? "" : "", title: group?.name ?? part[0].name, workspaceID: workspaceID,
+                                                tabs: part, homes: part.compactMap { before.home(of: $0.id, ignoring: ids) }, group: group))
             }
         }
-        recentlyClosed = Array(recentlyClosed.suffix(25))
+        recentlyClosed = Array(recentlyClosed.suffix(Self.closedLimit))
     }
 
     mutating func reopenLastClosed() { reopenClosed(at: recentlyClosed.count - 1) }
 
+    /// Puts it back where it was. Without its old workspace, the one on screen takes it.
     mutating func reopenClosed(at i: Int) {
         guard recentlyClosed.indices.contains(i) else { return }
         let closed = recentlyClosed.remove(at: i)
-        if workspaces.contains(where: { $0.id == closed.workspaceID }) { activeWorkspaceID = closed.workspaceID }
-        let id = active.addTab(url: closed.url)
-        updateTab(id) { $0.title = closed.title }
+        if let workspace = closed.workspace {
+            if !workspaces.contains(where: { $0.id == workspace.id }) { workspaces.insert(workspace, at: min(closed.place ?? workspaces.count, workspaces.count)) }
+            activeWorkspaceID = workspace.id
+            return
+        }
+        if workspaces.contains(where: { $0.id == closed.workspaceID && !$0.hidden }) { activeWorkspaceID = closed.workspaceID }
+        guard var tabs = closed.tabs, let homes = closed.homes, tabs.count == homes.count else {
+            let id = active.addTab(url: closed.url)
+            updateTab(id) { $0.title = closed.title }
+            return
+        }
+        // Something else may have brought the same tab back already, such as a backup.
+        for t in tabs.indices where workspaces.contains(where: { $0.index(of: tabs[t].id) != nil }) { tabs[t].id = UUID() }
+        active.bringBack(tabs, homes: homes)
+        active.activeTabID = tabs[0].id
+        if let group = active.tabs.first(where: { $0.id == tabs[0].id })?.groupID { active.updateGroup(group) { $0.isOpen = true } }
     }
 
     /// Pairs go along whole. Groups are left behind.
@@ -777,8 +977,12 @@ struct BrowserState: Codable, Equatable {
     }
 
     mutating func deleteWorkspace(_ id: UUID) {
-        guard let workspace = workspaces.first(where: { $0.id == id }), !workspace.isDefault else { return }
-        workspaces.removeAll { $0.id == id }
+        guard let at = workspaces.firstIndex(where: { $0.id == id }), !workspaces[at].isDefault else { return }
+        let workspace = workspaces.remove(at: at)
+        if !workspace.hidden, workspace.tabs.contains(where: { $0.url != nil }) {
+            recentlyClosed.append(ClosedTab(url: "", title: workspace.name, workspaceID: id, workspace: workspace, place: at))
+            recentlyClosed = Array(recentlyClosed.suffix(Self.closedLimit))
+        }
         normalize()
     }
 }
