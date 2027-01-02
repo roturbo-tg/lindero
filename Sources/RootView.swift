@@ -12,23 +12,46 @@ struct RootView: View {
     /// Where the address bar is, so suggestions can hang under it.
     @State private var addressFrame = CGRect.zero
 
+    /// How much of the bottom the keyboard covers.
+    @State private var keyboard: CGFloat = 0
+    @State private var size = CGSize.zero
+
     private var theme: Theme { store.theme }
     private var isPinned: Bool { store.state.isTabListPinned }
     private var isFull: Bool { store.isPageOnly }
+    private var isBottom: Bool { store.state.barAtBottom == true }
+    /// The strip has a place of its own beside the page, and isn't just floating over it.
+    private var hasStrip: Bool { !isFull && (isPinned || store.state.hidesStrip != true) }
+
+    private var page: some View {
+        PageArea()
+            .clipShape(UnevenRoundedRectangle(topLeadingRadius: hasStrip && !isBottom ? 12 : 0, bottomLeadingRadius: hasStrip && isBottom ? 12 : 0, style: .continuous))
+            // While the strip's edge is being dragged, the page waits. It gets its new width at the end.
+            .padding(.leading, !hasStrip ? 0 : isPinned ? CGFloat(store.state.stripWidth ?? Double(TabStrip.standard)) : TabStrip.narrow)
+            .ignoresSafeArea(.container, edges: isFull ? .all : isBottom ? .trailing : [.bottom, .trailing])
+            // The strip moves smoothly over the page. The page itself changes width in one step, because web pages stutter otherwise.
+            .transaction { $0.animation = nil }
+    }
+
+    @ViewBuilder private var bar: some View {
+        if !isFull {
+            TopBar(showsWorkspaces: $showsWorkspaces, addressFrame: $addressFrame)
+                .background(theme.bar)
+                // Typing at the bottom needs the bar above the keyboard.
+                .offset(y: isBottom && store.isEditingAddress ? -keyboard : 0)
+                .frame(height: store.isBarAway ? 0 : 52, alignment: isBottom ? .top : .bottom)
+                .opacity(store.isBarAway ? 0 : 1)
+                .allowsHitTesting(!store.isBarAway)
+                .transaction { $0.animation = nil }
+        }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
-            if !isFull {
-                TopBar(showsWorkspaces: $showsWorkspaces, addressFrame: $addressFrame)
-            }
+            if !isBottom { bar }
             ZStack(alignment: .leading) {
-                PageArea()
-                    .clipShape(UnevenRoundedRectangle(topLeadingRadius: isFull ? 0 : 12, style: .continuous))
-                    .padding(.leading, isFull ? 0 : isPinned ? TabStrip.wide : TabStrip.narrow)
-                    .ignoresSafeArea(.container, edges: isFull ? .all : [.bottom, .trailing])
-                    // The strip moves smoothly over the page. The page itself changes width in one step, because web pages stutter otherwise.
-                    .transaction { $0.animation = nil }
-                if isFloating && !isHovering && !isPinned && !isFull {
+                page
+                if isFloating && !isHovering && !isPinned {
                     Color.black.opacity(0.38)
                         .ignoresSafeArea()
                         .onTapGesture { setFloating(false) }
@@ -37,50 +60,55 @@ struct RootView: View {
                         .transition(.opacity)
                         .zIndex(1)
                 }
-                if !isFull {
-                    TabStrip(isWide: isPinned || isFloating, toggle: toggleStrip, togglePin: togglePin, picked: { if !isHovering { setFloating(false) } })
+                if hasStrip || isFloating {
+                    TabStrip(isWide: (isPinned && !isFull) || isFloating, toggle: toggleStrip, togglePin: togglePin, picked: { if !isHovering { setFloating(false) } })
                         // The shadow belongs to the background alone, or every label would cast one too.
                         .background {
                             (isFloating ? theme.side : theme.bar)
                                 .shadow(color: .black.opacity(isFloating ? 0.35 : 0), radius: 17, x: 10)
-                                .ignoresSafeArea(.container, edges: [.bottom, .leading])
+                                .ignoresSafeArea(.container, edges: isFull ? [.vertical, .leading] : isBottom ? .leading : [.bottom, .leading])
                         }
                         .onHover(perform: hover)
+                        .simultaneousGesture(stripSwipe)
+                        .transition(.move(edge: .leading))
                         .zIndex(2)
-                } else {
+                } else if isFull {
                     handle.zIndex(3)
                 }
             }
+            if isBottom { bar.zIndex(4) }
         }
-        .overlay(alignment: .topLeading) {
+        .overlay(alignment: isBottom ? .bottomLeading : .topLeading) {
             if showsWorkspaces && !isFull {
-                ZStack(alignment: .topLeading) {
+                ZStack(alignment: isBottom ? .bottomLeading : .topLeading) {
                     Color.clear.contentShape(Rectangle()).onTapGesture { showsWorkspaces = false }
                     WorkspaceMenu(isShown: $showsWorkspaces).padding(.leading, 12)
                 }
-                .padding(.top, 54)
+                .padding(isBottom ? .bottom : .top, 54)
             }
         }
-        .overlay(alignment: .topTrailing) {
+        .overlay(alignment: isBottom ? .bottomTrailing : .topTrailing) {
             if let panel = store.panel, !isFull {
-                ZStack(alignment: .topTrailing) {
+                ZStack(alignment: isBottom ? .bottomTrailing : .topTrailing) {
                     Color.clear.contentShape(Rectangle()).onTapGesture { store.panel = nil }
-                    PanelView(panel: panel).padding(.trailing, 12).padding(.bottom, 12)
+                    PanelView(panel: panel).padding(.trailing, 12).padding(isBottom ? .top : .bottom, 12)
                 }
-                .padding(.top, 54)
+                .padding(isBottom ? .bottom : .top, 54)
             }
         }
-        .overlay(alignment: .topLeading) {
+        .overlay(alignment: isBottom ? .bottomLeading : .topLeading) {
             if let typed = store.typed, !isFull {
-                ZStack(alignment: .topLeading) {
-                    // Above the keyboard's reach there's still the page: a tap there stops typing.
-                    Color.clear.contentShape(Rectangle()).onTapGesture { store.stopTyping() }.padding(.top, 54)
+                ZStack(alignment: isBottom ? .bottomLeading : .topLeading) {
+                    // Next to the suggestions there's still the page: a tap there stops typing.
+                    Color.clear.contentShape(Rectangle()).onTapGesture { store.stopTyping() }
+                        .padding(isBottom ? .bottom : .top, isBottom ? max(size.height - addressFrame.minY, 54) + 6 : 54)
                     SuggestionList(typed: typed)
                         .frame(width: max(addressFrame.width, 300))
-                        .offset(x: addressFrame.minX, y: addressFrame.maxY + 6)
+                        .offset(x: addressFrame.minX, y: isBottom ? addressFrame.minY - 6 - size.height : addressFrame.maxY + 6)
                 }
             }
         }
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
         .coordinateSpace(name: "root")
         .overlay(alignment: .bottom) { if store.notice == nil { StoreOffer() } }
         .overlay(alignment: .bottom) { noticeBar }
@@ -88,6 +116,15 @@ struct RootView: View {
         .tint(theme.tint)
         .background(theme.bar.ignoresSafeArea())
         .background { shortcuts }
+        .background {
+            EdgeSwipes(left: swipes.left != .nothing, right: swipes.right != .nothing) { isLeft in swiped(isLeft ? swipes.left : swipes.right) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
+            guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+            // A small floating keyboard doesn't reach the bottom, and covers nothing that matters.
+            let screen = UIScreen.main.bounds
+            keyboard = frame.maxY >= screen.maxY - 1 ? max(0, screen.maxY - frame.minY - (Dialogs.topController()?.view.safeAreaInsets.bottom ?? 0)) : 0
+        }
         // Web pages move themselves out of the keyboard's way.
         .ignoresSafeArea(.keyboard)
         .animation(.easeOut(duration: 0.18), value: store.notice)
@@ -104,6 +141,42 @@ struct RootView: View {
         }
     }
 
+    /// What the edges do. Going back and forward together is WebKit's own swipe, so nothing else may listen then.
+    private var swipes: (left: EdgeSwipe, right: EdgeSwipe) {
+        let left = store.state.onLeftSwipe, right = store.state.onRightSwipe
+        return left == .back && right == .forward ? (.nothing, .nothing) : (left, right)
+    }
+
+    private func swiped(_ action: EdgeSwipe) {
+        switch action {
+        case .tabs: if !isPinned || isFull { isHovering = false; setFloating(true) }
+        case .back: store.activePage?.goBack()
+        case .forward: store.activePage?.goForward()
+        case .search:
+            store.isPageOnly = false
+            store.panel = .tabSearch
+        case .nothing: break
+        }
+    }
+
+    /// A finger across the strip: to the right opens the names, to the left closes them, or puts the icons away.
+    private var stripSwipe: some Gesture {
+        DragGesture(minimumDistance: 24)
+            .onEnded { drag in
+                let across = drag.translation.width
+                guard abs(across) > 40, abs(across) > 1.5 * abs(drag.translation.height), store.dragged == nil, store.liveStripWidth == nil,
+                      drag.startLocation.x < store.stripWidth - 24 else { return }
+                if across > 0 {
+                    if !isPinned, !isFloating { isHovering = false; setFloating(true) }
+                } else if isFloating {
+                    setFloating(false)
+                } else if !isPinned, !isFull {
+                    withAnimation(.easeOut(duration: 0.2)) { store.set(\.hidesStrip, true) }
+                    store.show(Notice(text: store.state.onLeftSwipe == .tabs ? "Swipe from the left edge to see your tabs" : "The button on the left of the address bar shows your tabs"))
+                }
+            }
+    }
+
     private func setFloating(_ on: Bool) {
         guard on != isFloating else { return }
         withAnimation(.easeOut(duration: 0.2)) { isFloating = on }
@@ -111,7 +184,7 @@ struct RootView: View {
 
     private func hover(_ isOver: Bool) {
         hoverTask?.cancel()
-        guard store.state.opensOnHover != false, !isPinned, store.picked == nil else { return }
+        guard store.state.opensOnHover != false, !isPinned, store.picked == nil, isFloating || hasStrip else { return }
         // A short wait, so passing by on the way to something else doesn't open it.
         hoverTask = Task {
             try? await Task.sleep(for: .milliseconds(isOver ? 160 : 300))
@@ -129,7 +202,7 @@ struct RootView: View {
     private func toggleStrip() {
         isHovering = false
         withAnimation(.easeOut(duration: 0.2)) {
-            if isPinned {
+            if isPinned, !isFull {
                 store.setTabListPinned(false)
                 isFloating = false
             } else {
@@ -149,6 +222,38 @@ struct RootView: View {
     private func showForScreenshot() {
         switch ProcessInfo.processInfo.environment["LINDERO_SHOW"] {
         case "tabs": isFloating = true
+        case "bottom":
+            store.set(\.barAtBottom, true)
+            store.panel = .tabSearch
+        case "bottomtyping":
+            store.set(\.barAtBottom, true)
+            store.focusAddressBar()
+            Task { try? await Task.sleep(for: .seconds(6)); store.addressTyped("web") }
+        case "nostrip": store.set(\.hidesStrip, true)
+        case "widestrip":
+            store.setStripWidth(430)
+            store.setTabListPinned(true)
+        case "synced": store.editor = .sync
+        case "halves":
+            // Into a split and out of it again and again: the page must be on screen every time.
+            Task {
+                try? await Task.sleep(for: .seconds(12))
+                guard let first = store.workspace.activeTab?.id, let other = store.workspace.tabs.first(where: { $0.url != nil && $0.id != first })?.id else { return }
+                var blank = 0
+                for round in 0..<12 {
+                    store.select(first)
+                    store.splitWith(other, onLeft: round % 2 == 0)
+                    try? await Task.sleep(for: .milliseconds(round % 3 == 0 ? 20 : 700))
+                    if round % 2 == 1 { store.swapHalves(first) }
+                    try? await Task.sleep(for: .milliseconds(700))
+                    for id in [first, other] where store.loaded[id]?.webView.window == nil { blank += 1 }
+                    store.closeHalf(other)
+                    try? await Task.sleep(for: .milliseconds(400))
+                    if store.loaded[first]?.webView.window == nil { blank += 1 }
+                }
+                Extensions.shared.log("HALVES blank \(blank), tabs \(store.workspace.tabs.count)")
+                store.splitWith(other)
+            }
         case "extensions": store.panel = .extensions
         case "split": store.toggleSplit()
         case "pair":
@@ -196,6 +301,30 @@ struct RootView: View {
                     Extensions.shared.log("Page says \(store.activePage?.webView.title ?? "nothing")")
                     store.activePage?.reload()
                 }
+            }
+        case let name? where name.hasPrefix("ways:"):
+            // Tests/opener is an extension whose pop-up opens a page in another way each time.
+            Task {
+                await Extensions.shared.add(file: URL(fileURLWithPath: String(name.dropFirst(5))), asks: false)
+                try? await Task.sleep(for: .seconds(5))
+                guard let item = Extensions.shared.items.last else { return Extensions.shared.log("WAYS: not added") }
+                for way in 0..<8 {
+                    let before = store.workspace.tabs.count
+                    Extensions.shared.run(item)
+                    try? await Task.sleep(for: .seconds(7))
+                    let isOpen = Dialogs.topController()?.view.window != nil && store.workspace.tabs.count == before
+                    Extensions.shared.log("WAY \(way): \(store.workspace.tabs.count - before) new, now \(store.workspace.activeTab?.url ?? "nothing")\(isOpen ? ", pop-up stayed" : "")")
+                    Extensions.shared.closePopup()
+                    try? await Task.sleep(for: .seconds(1))
+                }
+            }
+        case let name? where name.hasPrefix("sync:"):
+            Task {
+                try? await Task.sleep(for: .seconds(4))
+                do {
+                    try await Sync.shared.connect(String(name.dropFirst(5)), keepsMine: false)
+                    Extensions.shared.log("SYNC \(Sync.shared.status)")
+                } catch { Extensions.shared.log("SYNC failed: \(error.localizedDescription)") }
             }
         case let name? where name.hasPrefix("install:"):
             // Adds extensions from the store, waits for them, then opens the last one's pop-up.

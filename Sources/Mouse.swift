@@ -67,3 +67,54 @@ struct MouseButtons: UIViewRepresentable {
         func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
     }
 }
+
+/// Swipes that start at the very edge of the screen.
+struct EdgeSwipes: UIViewRepresentable {
+    let left: Bool
+    let right: Bool
+    let swiped: (_ isLeft: Bool) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeUIView(context: Context) -> Watcher {
+        let view = Watcher()
+        view.isUserInteractionEnabled = false
+        for (edge, swipe) in [(UIRectEdge.left, view.left), (.right, view.right)] {
+            swipe.edges = edge
+            swipe.addTarget(context.coordinator, action: #selector(Coordinator.moved))
+            swipe.delegate = context.coordinator
+        }
+        return view
+    }
+    func updateUIView(_ view: Watcher, context: Context) {
+        context.coordinator.swiped = swiped
+        view.left.isEnabled = left
+        view.right.isEnabled = right
+    }
+    static func dismantleUIView(_ view: Watcher, coordinator: Coordinator) { view.leave() }
+
+    final class Watcher: UIView {
+        let left = UIScreenEdgePanGestureRecognizer(), right = UIScreenEdgePanGestureRecognizer()
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            leave()
+            window?.addGestureRecognizer(left)
+            window?.addGestureRecognizer(right)
+        }
+        func leave() { for swipe in [left, right] { swipe.view?.removeGestureRecognizer(swipe) } }
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var swiped: (Bool) -> Void = { _ in }
+        private var isDone = false
+
+        @objc func moved(_ swipe: UIScreenEdgePanGestureRecognizer) {
+            if swipe.state == .began { isDone = false }
+            // As soon as it's clear, without waiting for the finger to leave.
+            guard !isDone, swipe.state == .changed || swipe.state == .ended, abs(swipe.translation(in: swipe.view).x) > 36 else { return }
+            isDone = true
+            swiped(swipe.edges == .left)
+        }
+        func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool { (recognizer.view as? UIWindow)?.rootViewController?.presentedViewController == nil }
+        func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool { other is UIPanGestureRecognizer }
+    }
+}

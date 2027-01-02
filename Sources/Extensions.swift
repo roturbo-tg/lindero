@@ -41,6 +41,8 @@ final class Extensions: NSObject, ObservableObject {
     private var contexts: [String: WKWebExtensionContext] = [:]
     /// Where each extension's button is on screen, so its pop-up can point at it.
     var buttonFrames: [String: CGRect] = [:]
+    /// The pop-up on screen. It goes away when it opens a page, or that page would be hidden under it.
+    private weak var popup: UIViewController?
     private var popupSizes: [String: CGSize] = [:]
     private var tabs: [UUID: ExtensionTab] = [:]
     private var windows: [UUID: ExtensionWindow] = [:]
@@ -209,7 +211,7 @@ final class Extensions: NSObject, ObservableObject {
         }
     }
 
-    func add(file: URL) async {
+    func add(file: URL, asks: Bool = true) async {
         isBusy = true
         defer { isBusy = false }
         let isScoped = file.startAccessingSecurityScopedResource()
@@ -217,7 +219,7 @@ final class Extensions: NSObject, ObservableObject {
         do {
             let letters = Array("abcdefghijklmnop")
             let id = String((0..<32).map { _ in letters[Int.random(in: 0..<16)] })
-            try await add(Data(contentsOf: file), id: id, isFromStore: false, asks: true)
+            try await add(Data(contentsOf: file), id: id, isFromStore: false, asks: asks)
         } catch {
             store?.show(Notice(text: "Couldn't add the extension: \(error.localizedDescription)"))
         }
@@ -322,6 +324,11 @@ final class Extensions: NSObject, ObservableObject {
         return controller.extensionContext(for: url)?.webViewConfiguration
     }
 
+    func closePopup() {
+        popup?.presentingViewController?.dismiss(animated: true)
+        popup = nil
+    }
+
     // MARK: Telling extensions about tabs
 
     func tab(_ id: UUID) -> ExtensionTab {
@@ -417,6 +424,7 @@ extension Extensions: WKWebExtensionControllerDelegate {
                                 for context: WKWebExtensionContext) async throws -> (any WKWebExtensionTab)? {
         guard let store else { throw NotPossible() }
         let target = (configuration.window as? ExtensionWindow)?.id
+        if configuration.shouldBeActive { closePopup() }
         return tab(store.openFromExtension(configuration.url, inWorkspace: target, activate: configuration.shouldBeActive))
     }
 
@@ -424,12 +432,14 @@ extension Extensions: WKWebExtensionControllerDelegate {
     func webExtensionController(_ controller: WKWebExtensionController, openNewWindowUsing configuration: WKWebExtension.WindowConfiguration,
                                 for context: WKWebExtensionContext) async throws -> (any WKWebExtensionWindow)? {
         guard let store else { throw NotPossible() }
+        closePopup()
         for url in configuration.tabURLs { store.openFromExtension(url, inWorkspace: nil, activate: true) }
         return window(store.state.activeWorkspaceID)
     }
 
     func webExtensionController(_ controller: WKWebExtensionController, openOptionsPageFor context: WKWebExtensionContext) async throws {
         guard let store, let url = context.optionsPageURL else { throw NotPossible() }
+        closePopup()
         store.openFromExtension(url, inWorkspace: nil, activate: true)
     }
 
@@ -476,12 +486,37 @@ extension Extensions: WKWebExtensionControllerDelegate {
         popup.popoverPresentationController?.sourceView = host.view
         // From its own button if that's in the top bar, otherwise from the corner with the menu.
         let bounds = host.view.bounds
-        let corner = CGRect(x: bounds.maxX - 34, y: host.view.safeAreaInsets.top + 48, width: 1, height: 1)
+        let isBottom = store?.state.barAtBottom == true
+        let corner = CGRect(x: bounds.maxX - 34, y: isBottom ? bounds.maxY - host.view.safeAreaInsets.bottom - 48 : host.view.safeAreaInsets.top + 48, width: 1, height: 1)
         popup.popoverPresentationController?.sourceRect = buttonFrames[id].map { host.view.convert($0, from: nil) } ?? corner
-        popup.popoverPresentationController?.permittedArrowDirections = .up
+        popup.popoverPresentationController?.permittedArrowDirections = isBottom ? .down : .up
         if let size = popupSizes[id] { popup.preferredContentSize = size }
+        self.popup = popup
         host.present(popup, animated: true)
+        Task { await helpLinks(in: action, popup) }
         Task { await fitPopup(popup, of: action, id: id) }
+    }
+
+    /// WebKit ignores links that a pop-up wants in a new tab or window. They go the way that it does listen to.
+    private func helpLinks(in action: WKWebExtension.Action, _ popup: UIViewController) async {
+        for wait in [50, 150, 300, 600, 1000, 2000] {
+            try? await Task.sleep(for: .milliseconds(wait))
+            guard let page = action.popupWebView, self.popup === popup else { return }
+            _ = try? await page.evaluateJavaScript("""
+            if (!window.linderoLinks && /^(http|webkit-ext)/.test(location.href)) {
+              window.linderoLinks = true;
+              const api = globalThis.browser ?? globalThis.chrome;
+              const show = url => api?.tabs?.create({ url: new URL(url, location.href).href });
+              window.open = url => { if (url) show(url); return null; };
+              document.addEventListener('click', event => {
+                const link = event.composedPath().find(one => one.tagName === 'A' && one.href);
+                if (!link || event.defaultPrevented || !/^(https?|webkit-extension):/.test(link.href)) return;
+                if (link.target === '_blank' || /^https?:/.test(link.href)) { event.preventDefault(); show(link.href); }
+              });
+            }
+            0
+            """)
+        }
     }
 
     /// Some pop-ups grow after they open, and WebKit then keeps the size from before. The size that fits is used right away next time.

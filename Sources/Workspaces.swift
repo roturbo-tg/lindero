@@ -80,6 +80,7 @@ struct EditorSheet: View {
         case .workspace(let workspace): WorkspaceEditor(workspace: workspace)
         case .newWorkspace: WorkspaceEditor(workspace: nil)
         case .settings: SettingsView()
+        case .sync: NavigationStack { SyncSettings() }
         case .favorites: FavoritesEditor()
         case .screenshot(let image): ScreenshotSheet(image: image)
         }

@@ -272,6 +272,54 @@ extension SyncDoc {
     }
 }
 
+extension BrowserState {
+    /// Before the first sync: workspaces with the same name become the same workspace, and pages that both have the same tab.
+    /// Returns the tabs that got another ID, old to new.
+    mutating func join(_ doc: SyncDoc, keepsMine: Bool) -> [UUID: UUID] {
+        var renamed: [UUID: UUID] = [:]
+        for (key, space) in doc.w.sorted(by: { $0.key < $1.key }) where space.d != true {
+            guard let new = UUID(uuidString: key), !workspaces.contains(where: { $0.id == new }),
+                  let w = workspaces.firstIndex(where: { $0.isSynced && doc.w[$0.id.syncID] == nil && $0.name.caseInsensitiveCompare(space.n) == .orderedSame }) else { continue }
+            let old = workspaces[w].id
+            var theirs = doc.openTabs(in: key), ids: [UUID: UUID] = [:]
+            for tab in workspaces[w].tabs {
+                guard let at = theirs.firstIndex(where: { $0.tab.u == tab.url }), let id = UUID(uuidString: theirs[at].id) else { continue }
+                theirs.remove(at: at)
+                ids[tab.id] = id
+            }
+            if !keepsMine {
+                let extra = workspaces[w].tabs.filter { ids[$0.id] == nil && SyncDoc.isPage($0.url ?? "") }.map(\.id)
+                if !extra.isEmpty { closeTabs(Set(extra), in: old) }
+            }
+            func swap(_ id: UUID) -> UUID { ids[id] ?? id }
+            // Groups with the same name become one.
+            for groupKey in Set(doc.openTabs(in: key).compactMap(\.tab.g)) {
+                guard let record = doc.g[groupKey], let newGroup = UUID(uuidString: groupKey),
+                      let g = workspaces[w].groups.firstIndex(where: { $0.name == record.n }) else { continue }
+                let oldGroup = workspaces[w].groups[g].id
+                workspaces[w].groups[g].id = newGroup
+                for t in workspaces[w].tabs.indices where workspaces[w].tabs[t].groupID == oldGroup { workspaces[w].tabs[t].groupID = newGroup }
+            }
+            workspaces[w].id = new
+            for t in workspaces[w].tabs.indices { workspaces[w].tabs[t].id = swap(workspaces[w].tabs[t].id) }
+            workspaces[w].activeTabID = swap(workspaces[w].activeTabID)
+            workspaces[w].pairs = workspaces[w].pairs?.map { pair in
+                var pair = pair
+                pair.first = swap(pair.first)
+                pair.second = swap(pair.second)
+                pair.guest = pair.guest.map(swap)
+                return pair
+            }
+            if activeWorkspaceID == old { activeWorkspaceID = new }
+            for i in (siteRules ?? []).indices where siteRules![i].workspaceID == old { siteRules![i].workspaceID = new }
+            for i in recentlyClosed.indices where recentlyClosed[i].workspaceID == old { recentlyClosed[i].workspaceID = new }
+            renamed.merge(ids) { $1 }
+        }
+        normalize()
+        return renamed
+    }
+}
+
 /// The code that connects devices: where the server is, and the secret that only the devices know.
 struct SyncCode: Equatable {
     var servers: [String]
@@ -289,6 +337,14 @@ struct SyncCode: Equatable {
         servers = inside.s
         self.secret = secret
     }
+
+    init?(servers: [String], secret: Data) {
+        guard secret.count == 32, !servers.isEmpty, servers.allSatisfy({ SyncDoc.isPage($0) && URL(string: $0)?.host() != nil }) else { return nil }
+        self.servers = servers
+        self.secret = secret
+    }
+
+    var text: String { Self.start + ((try? JSONEncoder().encode(Inside(s: servers, k: secret.urlSafe)))?.urlSafe ?? "") }
 
     private func key(for use: String) -> SymmetricKey {
         HKDF<SHA256>.deriveKey(inputKeyMaterial: SymmetricKey(data: secret), salt: Data(), info: Data(use.utf8), outputByteCount: 32)

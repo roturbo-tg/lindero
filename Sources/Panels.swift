@@ -97,7 +97,7 @@ private struct TabSearchPanel: View {
 
     var body: some View {
         let workspaces = store.state.workspaces.map { ($0, $0.tabs.filter { $0.url != nil && fits($0.name + " " + $0.title, $0.url) }) }.filter { !$0.1.isEmpty }
-        let closed = Array(store.state.recentlyClosed.enumerated().reversed()).filter { fits($0.element.title, $0.element.url) }
+        let closed = Array(store.state.recentlyClosed.enumerated().reversed()).filter { fits($0.element.title + " " + ($0.element.tabs ?? $0.element.workspace?.tabs ?? []).map(\.name).joined(separator: " "), $0.element.url) }
         let count = workspaces.reduce(0) { $0 + $1.1.count + 1 } + closed.count
         VStack(spacing: 0) {
             PanelHeader(title: "Search tabs") { EmptyView() }
@@ -115,7 +115,7 @@ private struct TabSearchPanel: View {
                     if !closed.isEmpty {
                         PanelTitle("Recently closed")
                         ForEach(closed, id: \.offset) { at, tab in
-                            LinkRow(title: tab.title, url: tab.url, open: { store.reopenClosed(at: at) })
+                            LinkRow(title: tab.title, url: tab.url, detail: tab.detail, open: { store.reopenClosed(at: at) })
                         }
                     }
                 }
@@ -138,6 +138,8 @@ private struct LinkRow: View {
     @EnvironmentObject private var store: BrowserStore
     let title: String
     let url: String
+    /// Shown in place of the site, for a closed group or workspace.
+    var detail: String?
     var time: Date?
     /// nil opens the page.
     var open: (() -> Void)?
@@ -147,10 +149,14 @@ private struct LinkRow: View {
         HStack(spacing: 0) {
             Button { if let open { open() } else if let target = URL(string: url) { store.open(target) } } label: {
                 HStack(spacing: 12) {
-                    TabIcon(tab: BrowserTab(title: title, url: url))
+                    if let detail {
+                        Image(systemName: detail.hasPrefix("Workspace") ? "square.on.square" : "folder").frame(width: 26)
+                    } else {
+                        TabIcon(tab: BrowserTab(title: title, url: url))
+                    }
                     VStack(alignment: .leading, spacing: 2) {
                         Text(title).font(.system(size: 16)).lineLimit(1)
-                        Text(URL(string: url)?.host() ?? url).font(.system(size: 13)).foregroundStyle(store.theme.muted).lineLimit(1)
+                        Text(detail ?? URL(string: url)?.host() ?? url).font(.system(size: 13)).foregroundStyle(store.theme.muted).lineLimit(1)
                     }
                     Spacer(minLength: 0)
                     if let time { Text(time, style: .time).font(.system(size: 13)).foregroundStyle(store.theme.muted) }

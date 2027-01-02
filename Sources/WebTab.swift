@@ -5,6 +5,10 @@ import WebKit
 /// WebKit's own view with one more entry in the menu for selected text.
 final class PageView: WKWebView {
     var search: ((String) -> Void)?
+    /// The places in the interface that want to show it. During a change there can be two for a moment.
+    let holders = NSHashTable<PageHolder>.weakObjects()
+
+    func showAgain() { holders.allObjects.forEach { $0.claim() } }
 
     override func buildMenu(with builder: any UIMenuBuilder) {
         super.buildMenu(with: builder)
@@ -40,6 +44,7 @@ final class WebTab: NSObject, ObservableObject {
 
     private var watchers = Set<AnyCancellable>()
     private var lastRequest: URL?
+    private var landingEnd = Date.distantPast
     /// Hosts whose bad certificate the user accepted, until the app closes.
     private static var trustedHosts = Set<String>()
 
@@ -65,7 +70,7 @@ final class WebTab: NSObject, ObservableObject {
         super.init()
         webView.navigationDelegate = self
         webView.uiDelegate = self
-        webView.allowsBackForwardNavigationGestures = true
+        followSwipeSettings()
         webView.isFindInteractionEnabled = true
         webView.search = { [weak self] text in
             guard let self, let store = self.store, let url = store.state.searchEngine.url(for: text) else { return }
@@ -79,6 +84,12 @@ final class WebTab: NSObject, ObservableObject {
         webView.scrollView.refreshControl = refresh
         followSystemAppearance()
         watch()
+    }
+
+    /// WebKit's own swipe shows the page underneath, but only knows both directions together.
+    func followSwipeSettings() {
+        guard let state = store?.state else { return }
+        webView.allowsBackForwardNavigationGestures = state.onLeftSwipe == .back && state.onRightSwipe == .forward
     }
 
     /// The interface is always dark, but pages should go by the iPad's own light or dark setting.
@@ -111,9 +122,27 @@ final class WebTab: NSObject, ObservableObject {
         webView.publisher(for: \.canGoBack).sink { [weak self] _ in self?.checkDirectionsSoon() }.store(in: &watchers)
         webView.publisher(for: \.canGoForward).sink { [weak self] _ in self?.checkDirectionsSoon() }.store(in: &watchers)
         webView.publisher(for: \.hasOnlySecureContent).sink { [weak self] in self?.isSecure = $0 }.store(in: &watchers)
+        webView.scrollView.publisher(for: \.contentOffset).sink { [weak self] in self?.scrolled(to: $0.y) }.store(in: &watchers)
         if webView.responds(to: Selector((Self.soundKey))) {
             isWatchingSound = true
             webView.addObserver(self, forKeyPath: Self.soundKey, options: [], context: nil)
+        }
+    }
+
+    /// Where the finger last turned around.
+    private var turn: CGFloat = 0
+
+    private func scrolled(to y: CGFloat) {
+        let view = webView.scrollView
+        guard view.isDragging || view.isDecelerating, y >= 0, y <= view.contentSize.height - view.bounds.height else { return }
+        let isTop = y < 8, far = y - turn
+        guard isTop || abs(far) > 44 else { return }
+        turn = y
+        // The page's own place on screen changes with the bar. Moving the same way in the page keeps the text where it is.
+        let shift = store?.pageScrolled(id, down: !isTop && far > 0) ?? 0
+        if shift != 0, !isTop {
+            turn = y - shift
+            view.contentOffset.y = max(0, y - shift)
         }
     }
 
@@ -155,7 +184,27 @@ final class WebTab: NSObject, ObservableObject {
 
     // MARK: Actions
 
+    /// The page is opening by itself, so where a site sends it isn't the user's choice.
+    var isLanding: Bool { landingEnd > Date() }
+    func startLanding() { landingEnd = Date().addingTimeInterval(12) }
+
+    /// Pages to go back to, the nearest first.
+    var backPages: [WKBackForwardListItem] {
+        let list = webView.backForwardList
+        return Array(((failure != nil ? list.currentItem.map { [$0] } : nil) ?? []) + list.backList.reversed()).prefix(25).map { $0 }
+    }
+    var forwardPages: [WKBackForwardListItem] { Array(webView.backForwardList.forwardList.prefix(25)) }
+
+    func go(to item: WKBackForwardListItem) {
+        landingEnd = .distantPast
+        if failure != nil, item === webView.backForwardList.currentItem { return goBack() }
+        failure = nil
+        webView.go(to: item)
+        checkDirectionsSoon()
+    }
+
     func load(_ url: URL) {
+        landingEnd = .distantPast
         failure = nil
         lastRequest = url
         self.url = url
@@ -166,9 +215,11 @@ final class WebTab: NSObject, ObservableObject {
     func restore(session: Data?, url: URL?) {
         if let session { webView.interactionState = session }
         if webView.backForwardList.currentItem == nil, let url { load(url) }
+        startLanding()
     }
 
     func reload() {
+        webView.showAgain()
         if failure != nil, let target = lastRequest ?? url {
             load(target)
         } else if webView.url == nil, let url {
@@ -180,6 +231,7 @@ final class WebTab: NSObject, ObservableObject {
 
     func stop() { webView.stopLoading() }
     func goBack() {
+        landingEnd = .distantPast
         if failure != nil, let current = webView.backForwardList.currentItem {
             failure = nil
             url = current.url
@@ -194,6 +246,7 @@ final class WebTab: NSObject, ObservableObject {
     }
 
     func goForward() {
+        landingEnd = .distantPast
         failure = nil
         if webView.canGoForward { webView.goForward() } else if let item = webView.backForwardList.forwardItem { webView.go(to: item) }
         checkDirectionsSoon()
@@ -274,6 +327,7 @@ extension WebTab: WKNavigationDelegate {
             return (.cancel, preferences)
         }
         if action.shouldPerformDownload { return (.download, preferences) }
+        if [.linkActivated, .formSubmitted].contains(action.navigationType) { landingEnd = .distantPast }
         let isPage = scheme == "http" || scheme == "https"
         // A middle click, or a click with Command or Control held down.
         if isPage, action.navigationType == .linkActivated,

@@ -325,6 +325,8 @@ struct Workspace: Codable, Identifiable, Equatable {
         normalize()
     }
 
+    mutating func updateTabURL(_ id: UUID, _ url: String) { if let i = index(of: id) { tabs[i].url = url } }
+
     /// Closes tabs. If the active one goes, the next tab after it is shown, or the one before it.
     @discardableResult
     mutating func closeTabs(_ ids: Set<UUID>) -> [BrowserTab] {

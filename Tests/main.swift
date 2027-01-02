@@ -305,5 +305,170 @@ check(String(decoding: filled.read("popup.html")!, as: UTF8.self).contains("<hea
 check(MissingFeatures.withScript("<!DOCTYPE html><p>x") == "<!DOCTYPE html><script src=\"/lindero-missing.js\"></script><p>x", "page without a head")
 check(MissingFeatures.filled(zipBytes) == zipBytes, "unreadable zip stays as it is")
 
+
+// Split: what was open before goes back to its place, what was opened in the split closes
+var z = Workspace(name: "Home", color: .blue, icon: "star")
+let z0 = z.tabs[0].id, z1 = z.addTab(url: "https://1.example"), z2 = z.addTab(url: "https://2.example"), z3 = z.addTab(url: "https://3.example")
+z.updateTabURL(z0, "https://0.example")
+let zg = z.makeGroup(with: [z3], name: "Solo", color: .red)!
+z.activeTabID = z0
+z.openSplit(z0, z3, guest: z3)
+check(z.tabs.map(\.id) == [z0, z3, z1, z2] && z.groups.isEmpty, "the guest comes along")
+check(!z.closesWithHalf(z3) && !z.closesWithHalf(z0), "neither closes")
+z.leaveSplit(z3)
+check(z.tabs.map(\.id) == [z0, z1, z2, z3] && z.activeTabID == z0 && z.groups.map(\.id) == [zg] && z.tabs[3].groupID == zg, "back in its place and group")
+z.openSplit(z2, z0, guest: z2)
+check(z.tabs.map(\.id) == [z2, z0, z1, z3] && z.visibleTabIDs == [z2, z0], "a guest on the left doesn't move its host")
+z.leaveSplit(z0)
+check(z.tabs.map(\.id) == [z0, z1, z2, z3] && z.activeTabID == z2, "closing the host's half sends the guest home too")
+let zn = z.addTab(url: nil, after: z1, activate: true)
+z.openSplit(z1, zn, isNew: true)
+check(z.closesWithHalf(zn), "an empty half closes")
+z.updateTabURL(zn, "https://new.example")
+check(z.closesWithHalf(zn) && !z.closesWithHalf(z1), "a page opened in the split closes, the other one doesn't")
+
+// Dropping in the strip
+z.separate(zn)
+z.moveTab(z3, above: nil)
+check(z.tabs.last?.id == z3 && z.tabs.last?.groupID == nil && z.groups.isEmpty, "out of a group at the very end")
+let zh = z.makeGroup(with: [z1, z2], name: "Two", color: .blue)!
+z.moveTab(z3, beside: z1, below: true)
+check(z.tabs.filter { $0.groupID == zh }.map(\.id) == [z1, z3, z2], "below a tab, in its group")
+z.moveTab(z3, above: zh)
+check(z.tabs.first { $0.id == z3 }?.groupID == nil && z.index(of: z3)! + 1 == z.index(of: z1)!, "above a group, outside it")
+z.moveTab(z2, above: nil)
+check(z.tabs.last?.id == z2 && z.tabs.last?.groupID == nil, "the last tab of a group can leave it downwards")
+
+// Closed things come back where they were
+var back = BrowserState()
+var full = Workspace(name: "Full", color: .teal, icon: "star")
+full.updateTabURL(full.tabs[0].id, "https://0.example")
+let b0 = full.tabs[0].id, b1 = full.addTab(url: "https://1.example"), b2 = full.addTab(url: "https://2.example"), b3 = full.addTab(url: "https://3.example"), b4 = full.addTab(url: "https://4.example")
+let bg = full.makeGroup(with: [b1, b2], name: "Pair", color: .pink)!
+full.setPinned(b4, true)
+back.workspaces.append(full)
+back.activeWorkspaceID = full.id
+let whole = back.active
+for ids in [Set([b2]), [b1], [b1, b2], [b4], [b0], [b0, b3], [b1, b2, b3], [b0, b1, b2, b3, b4]] {
+    back.recentlyClosed = []
+    back.closeTabs(ids, in: full.id)
+    let entries = back.recentlyClosed.count
+    check(entries == (ids.isSuperset(of: [b1, b2]) ? ids.count - 1 : ids.count), "a whole group is one entry: \(entries) for \(ids.count)")
+    while !back.recentlyClosed.isEmpty { back.reopenLastClosed() }
+    check(back.active.tabs.filter { $0.url != nil } == whole.tabs && back.active.groups.map(\.id) == [bg], "closed \(ids.count), all back in place: \(back.active.tabs.map(\.title))")
+    back.active.closeTabs(Set(back.active.tabs.filter { $0.url == nil }.map(\.id)))
+}
+back.active.openSplit(b0, b3)
+back.closeTabs([b3], in: full.id)
+back.reopenLastClosed()
+check(back.active.visibleTabIDs == [b0, b3], "back into its split")
+back.active.separate(b3)
+back.deleteWorkspace(full.id)
+check(back.workspaces.count == 1 && back.recentlyClosed.last?.detail == "Workspace, 5 tabs", "a deleted workspace is listed")
+back.reopenLastClosed()
+check(back.active.id == full.id && back.active.tabs.count == 5 && back.active.groups.count == 1, "and comes back whole")
+let closedBefore = #"{"url":"https://old.example","title":"Old","workspaceID":"\#(full.id.uuidString)"}"#
+back.recentlyClosed = [try JSONDecoder().decode(ClosedTab.self, from: Data(closedBefore.utf8))]
+back.reopenLastClosed()
+check(back.active.activeTab?.url == "https://old.example", "what 0.5 remembered still opens")
+
+// Sync, with the same file as Tests/sync.mjs
+struct Vectors: Decodable { var code, token, locked: String; var a, b, merged: SyncDoc }
+let vectors = try JSONDecoder().decode(Vectors.self, from: Data(contentsOf: URL(fileURLWithPath: "Tests/sync-vectors.json")))
+let code = SyncCode(vectors.code)!
+check(code.token == vectors.token, "same token as the extension")
+check(try code.open(vectors.locked) == vectors.a, "opens what the extension locked")
+check(try code.open(code.lock(vectors.b)) == vectors.b, "and its own")
+check(SyncCode(code.text) == code && SyncCode("lindero-sync:abc") == nil && SyncCode("x") == nil, "codes")
+check(SyncDoc.merge(vectors.a, vectors.b) == vectors.merged && SyncDoc.merge(vectors.b, vectors.a) == vectors.merged, "merges the same way")
+
+var padState = back
+padState.workspaces[0].isDefault = true
+var shared = SyncDoc(), padShadow = SyncShadow()
+var time = 1000.0
+@discardableResult func padSync(_ force: Bool = false) throws -> Set<UUID> {
+    time += 1000
+    try shared.absorb(padState, since: padShadow, now: time, force: force)
+    let moved = shared.apply(to: &padState)
+    padShadow = SyncShadow(padState)
+    return moved
+}
+func sharedList() -> [String] { shared.openTabs(in: full.id.syncID).map { String($0.tab.u.dropFirst(8).prefix { $0 != "." }) } }
+try padSync()
+check(shared.w.count == 1 && sharedList() == ["4", "0", "1", "2", "3", "old"], "the default window isn't shared: \(sharedList())")
+let firstDoc = shared, firstState = padState
+try padSync()
+check(shared == firstDoc && padState == firstState, "nothing changed, nothing to say")
+padState.active.moveTab(b3, beside: b0, below: false)
+try padSync()
+check(sharedList() == ["4", "3", "0", "1", "2", "old"] && shared.t.values.filter { $0.m > 2500 && $0.m >= time }.count == 1, "only the moved tab is written")
+padState.closeTabs([b0], in: full.id)
+try padSync()
+check(shared.t[b0.syncID]?.d == true, "closed here")
+padState.reopenLastClosed()
+try padSync()
+check(shared.t[b0.syncID]?.d == nil && shared.t[b0.syncID]!.b == shared.t[b0.syncID]!.m, "reopened here, so Edge has to open it again")
+// From elsewhere
+func other(_ id: UUID, _ change: (inout SyncDoc.Tab) -> Void) { time += 1000; change(&shared.t[id.syncID]!); shared.t[id.syncID]!.m = time }
+other(b1) { $0.u = "https://changed.example" }
+other(b2) { $0.d = true }
+let fresh = UUID()
+shared.t[fresh.syncID] = SyncDoc.Tab(w: full.id.syncID, u: "https://fresh.example", n: "Fresh", o: shared.t[b4.syncID]!.o + 1, m: time, b: time, e: time)
+check(try padSync() == [b1], "tells which page has to load")
+check(padState.active.tabs.first { $0.id == b1 }?.url == "https://changed.example" && padState.active.index(of: b2) == nil && padState.active.tabs.contains { $0.id == fresh }, "changes from elsewhere")
+check(padState.recentlyClosed.last?.tabs?.first?.id == b2, "what another device closes can be reopened")
+let settled = padState
+try padSync()
+check(padState == settled, "settled")
+let emptyTab = padState.active.addTab(url: nil, after: b1, activate: true)
+other(b3) { $0.o = 999_999 }
+try padSync()
+check(padState.active.index(of: emptyTab) == padState.active.index(of: b1)! + 1 && padState.active.activeTabID == emptyTab, "an empty tab stays where it is")
+check(!sharedList().contains(""), "and isn't shared")
+padState.active.closeTabs([emptyTab])
+let aliases = [b3.syncID: SyncAlias(synced: "https://3.example", here: "https://3.example/login")]
+padState.updateTab(b3) { $0.url = "https://3.example/login" }
+try shared.absorb(padState, since: padShadow, aliases: aliases, now: time + 1)
+check(shared.t[b3.syncID]?.u == "https://3.example" && shared.apply(to: &padState, aliases: aliases).isEmpty && padState.active.tabs.first { $0.id == b3 }?.url == "https://3.example/login", "a page that moved by itself")
+padState.updateTab(b3) { $0.url = "https://3.example" }
+// Many at once
+for n in 0..<20 { padState.active.addTab(url: "https://many\(n).example") }
+try padSync()
+let manyState = padState
+padState.closeTabs(Set(padState.active.tabs.dropFirst(4).map(\.id)), in: full.id)
+do { try padSync(); check(false, "has to ask") } catch let many as SyncDoc.TooManyClosed { check(many.count >= 10, "asks") }
+padShadow = SyncShadow(padState)
+try padSync()
+check(Set(padState.active.tabs.map(\.id)) == Set(manyState.active.tabs.map(\.id)), "or brings them back")
+// Joining
+var joining = BrowserState()
+var mine = Workspace(name: "full", color: .red, icon: "star")
+mine.updateTabURL(mine.tabs[0].id, "https://changed.example")
+let onlyMine = mine.addTab(url: "https://mine.example")
+joining.workspaces.append(mine)
+var combined = joining
+let renamed = joining.join(shared, keepsMine: false)
+check(joining.workspaces[1].id == full.id && renamed.values.contains(b1) && joining.workspaces[1].index(of: onlyMine) == nil, "same name, same workspace")
+_ = shared.apply(to: &joining)
+check(SyncShadow(joining).order == SyncShadow(padState).order, "and the same tabs")
+_ = combined.join(shared, keepsMine: true)
+let joinShadow = SyncShadow(combined)
+var grown = shared
+try grown.absorb(combined, since: joinShadow, now: time + 5000)
+_ = grown.apply(to: &combined)
+check(combined.workspaces[1].index(of: onlyMine) != nil && combined.workspaces[1].tabs.count == padState.active.tabs.count + 1, "or both together")
+padState.deleteWorkspace(full.id)
+try padSync()
+check(shared.w[full.id.syncID]?.d == true, "a deleted workspace is deleted")
+_ = shared.apply(to: &joining)
+check(!joining.workspaces.contains { $0.id == full.id } && joining.recentlyClosed.last?.workspace != nil, "everywhere, and can come back")
+var vivid = Set<String>()
+for id in keptInOrder(["a", "b", "c", "d"], ["d", "a", "b", "c"]) { vivid.insert(id) }
+check(vivid == ["a", "b", "c"], "only what moved")
+
+// Links that aren't escaped
+check(external("lindero://open?url=https://a.example/x?y=1&z=2") == "https://a.example/x?y=1&z=2", "unescaped link keeps everything")
+check(external("lindero://open?url=file:///etc") == "nil", "still only web links")
+
 print(failures == 0 ? "All checks passed" : "\(failures) checks failed")
 exit(failures == 0 ? 0 : 1)

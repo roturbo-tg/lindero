@@ -1,10 +1,12 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 /// The left side. It is one view that gets wider: icons keep their place and names appear beside them.
 struct TabStrip: View {
     static let narrow: CGFloat = 56
-    static let wide: CGFloat = 296
+    static let standard: CGFloat = 296
+    static let widths: ClosedRange<CGFloat> = 210...480
 
     @EnvironmentObject private var store: BrowserStore
     let isWide: Bool
@@ -16,6 +18,7 @@ struct TabStrip: View {
     var body: some View {
         let theme = store.theme
         let isPinned = store.state.isTabListPinned
+        let wide = store.stripWidth
         VStack(spacing: 0) {
             HStack(spacing: 0) {
                 Button(action: toggle) {
@@ -73,13 +76,14 @@ struct TabStrip: View {
             .buttonStyle(.plain)
             .accessibilityLabel("New tab")
         }
-        .frame(width: isWide ? Self.wide : Self.narrow)
+        .frame(width: isWide ? wide : Self.narrow)
         .clipped()
+        .overlay(alignment: .trailing) { if isWide { WidthHandle() } }
     }
 
     /// Icons only, side by side when there's room. They don't scroll away with the rest.
     private func pinnedTabs(_ items: [StripItem]) -> some View {
-        let across = isWide ? 5 : 1
+        let across = isWide ? max(3, Int((store.stripWidth - 10) / 56)) : 1
         return ScrollView {
             LazyVGrid(columns: Array(repeating: GridItem(.fixed(isWide ? 54 : 46), spacing: 2), count: across), alignment: .leading, spacing: 4) {
                 ForEach(items) { PinnedTab(item: $0, picked: picked) }
@@ -129,7 +133,7 @@ struct TabStrip: View {
         .frame(height: 44)
         .contextMenu { GroupMenu(group: group) }
         .stripDrag(BrowserStore.dragText(group: group.id))
-        .stripDrop(onto: group.id)
+        .modifier(GroupDrop(group: group.id, isOpen: group.isOpen))
     }
 }
 
@@ -139,12 +143,19 @@ struct TabStrip: View {
 private struct StripScroller<Content: View>: View {
     @EnvironmentObject private var store: BrowserStore
     @ViewBuilder let content: Content
+    @State private var height: CGFloat = 0
 
     var body: some View {
         ScrollViewReader { scroller in
             ScrollView {
-                VStack(spacing: 0) { content }.padding(.bottom, 8)
+                VStack(spacing: 0) {
+                    content
+                    // Dropped here, a tab ends up last and outside any group.
+                    EndDrop().frame(minHeight: 72, maxHeight: .infinity)
+                }
+                .frame(minHeight: height)
             }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
             .scrollIndicators(.hidden)
             .onAppear { scroller.scrollTo(store.activeTabID) }
             .onChange(of: store.activeTabID) {
@@ -210,7 +221,7 @@ private struct StripTab: View {
         let isTicked = store.picked?.contains(tab.id) == true
         let showsClose = isWide && !isChoosing && !isHalf && (isOn || isHovered)
         // Fixed, so the title doesn't shorten and lengthen while the strip is moving.
-        let titleWidth = (isHalf ? 92 : TabStrip.wide - 14 - 42 - 8) - (showsClose ? 40 : 0)
+        let titleWidth = (isHalf ? (store.stripWidth - 14) / 2 - 42 - 7 : store.stripWidth - 14 - 42 - 8) - (showsClose ? 40 : 0)
         HStack(spacing: 0) {
             Button {
                 if isChoosing { store.togglePicked(tab.id) } else { store.select(tab.id); picked() }
@@ -342,7 +353,7 @@ private struct PickedBar: View {
             }
             .frame(height: 50)
         }
-        .frame(width: TabStrip.wide)
+        .frame(width: store.stripWidth)
     }
 
     private func symbol(_ name: String) -> some View {
@@ -350,18 +361,86 @@ private struct PickedBar: View {
     }
 }
 
-/// Dropping a tab or a group here puts it in this place.
+/// The line that shows where something lands.
+private struct DropLine: View {
+    @EnvironmentObject private var store: BrowserStore
+    var body: some View { Capsule().fill(store.theme.tint).frame(height: 4).padding(.horizontal, 6).allowsHitTesting(false) }
+}
+
+/// Follows a drag over one place in the strip, and tells how far down in it the finger is, from 0 to 1.
+private struct StripDropDelegate: DropDelegate {
+    let store: BrowserStore
+    let height: CGFloat
+    let moved: (Double?) -> Void
+    let dropped: (Double) -> Void
+
+    private func place(_ info: DropInfo) -> Double { height > 0 ? info.location.y / height : 0 }
+    func validateDrop(info: DropInfo) -> Bool { store.dragged != nil }
+    func dropEntered(info: DropInfo) { moved(place(info)) }
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        moved(place(info))
+        return DropProposal(operation: .move)
+    }
+    func dropExited(info: DropInfo) { moved(nil) }
+    func performDrop(info: DropInfo) -> Bool {
+        moved(nil)
+        guard store.dragged != nil else { return false }
+        withAnimation(.easeOut(duration: 0.18)) { dropped(place(info)) }
+        return true
+    }
+}
+
+/// Dropping a tab or a group here puts it above or below this tab.
 private struct StripDrop: ViewModifier {
     @EnvironmentObject private var store: BrowserStore
     let target: UUID
-    @State private var isTarget = false
+    @State private var height: CGFloat = 0
+    @State private var isBelow: Bool?
 
     func body(content: Content) -> some View {
         content
-            .overlay(alignment: .top) {
-                if isTarget { Rectangle().fill(store.theme.tint).frame(height: 3).allowsHitTesting(false) }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+            .overlay(alignment: isBelow == true ? .bottom : .top) { if isBelow != nil { DropLine().offset(y: isBelow == true ? 2 : -2) } }
+            .onDrop(of: [.text], delegate: StripDropDelegate(store: store, height: height) { at in
+                let new = at.map { $0 > 0.5 }
+                if new != isBelow { isBelow = new }
+            } dropped: { store.drop(beside: target, below: $0 > 0.5) })
+    }
+}
+
+/// A group's label: its upper part means above the group, the rest means into it.
+private struct GroupDrop: ViewModifier {
+    @EnvironmentObject private var store: BrowserStore
+    let group: UUID
+    let isOpen: Bool
+    @State private var height: CGFloat = 0
+    @State private var isAbove: Bool?
+
+    func body(content: Content) -> some View {
+        content
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+            .overlay(alignment: .top) { if isAbove == true { DropLine().offset(y: -2) } }
+            .overlay {
+                if isAbove == false { RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(store.theme.tint, lineWidth: 3).padding(.horizontal, 5).padding(.vertical, 3).allowsHitTesting(false) }
             }
-            .dropDestination(for: String.self) { items, _ in store.drop(items.first, onto: target) } isTargeted: { isTarget = $0 }
+            .onDrop(of: [.text], delegate: StripDropDelegate(store: store, height: height) { at in
+                let new = at.map { $0 < 0.35 }
+                if new != isAbove { isAbove = new }
+            } dropped: { store.drop(onGroup: group, above: $0 < 0.35) })
+    }
+}
+
+/// The empty space under the last tab.
+private struct EndDrop: View {
+    @EnvironmentObject private var store: BrowserStore
+    @State private var isOver = false
+
+    var body: some View {
+        Color.clear
+            .contentShape(Rectangle())
+            .overlay(alignment: .top) { if isOver { DropLine() } }
+            .onDrop(of: [.text], delegate: StripDropDelegate(store: store, height: 1) { isOver = $0 != nil } dropped: { _ in store.dropAtEnd() })
+            .accessibilityHidden(true)
     }
 }
 
@@ -371,7 +450,7 @@ private struct StripDrag: ViewModifier {
 
     func body(content: Content) -> some View {
         content.onDrag {
-            if UUID(uuidString: text) != nil { store.dragBegan() }
+            store.dragBegan(text)
             return NSItemProvider(object: text as NSString)
         }
     }
@@ -380,6 +459,36 @@ private struct StripDrag: ViewModifier {
 private extension View {
     func stripDrag(_ text: String) -> some View { modifier(StripDrag(text: text)) }
     func stripDrop(onto id: UUID) -> some View { modifier(StripDrop(target: id)) }
+}
+
+/// The right edge of the strip: drag it to make the strip wider or narrower.
+private struct WidthHandle: View {
+    @EnvironmentObject private var store: BrowserStore
+    @State private var start: CGFloat?
+
+    var body: some View {
+        Color.clear
+            .frame(width: 18)
+            .overlay(alignment: .trailing) {
+                Capsule().fill(store.theme.muted.opacity(start == nil ? 0.45 : 1)).frame(width: 4, height: 44).padding(.trailing, 2)
+            }
+            .contentShape(Rectangle())
+            .offset(x: 4)
+            .hoverEffect(.highlight)
+            .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .global)
+                .onChanged { drag in
+                    let from = start ?? store.stripWidth
+                    start = from
+                    store.liveStripWidth = min(max(from + drag.translation.width, TabStrip.widths.lowerBound), TabStrip.widths.upperBound)
+                }
+                .onEnded { _ in
+                    start = nil
+                    store.setStripWidth(store.stripWidth)
+                })
+            .onTapGesture(count: 2) { store.setStripWidth(TabStrip.standard) }
+            .accessibilityLabel("Width of the tab names")
+            .accessibilityAdjustableAction { store.setStripWidth(min(max(store.stripWidth + ($0 == .increment ? 30 : -30), TabStrip.widths.lowerBound), TabStrip.widths.upperBound)) }
+    }
 }
 
 // MARK: - Long-press menus

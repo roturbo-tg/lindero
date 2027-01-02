@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 struct SettingsView: View {
     @EnvironmentObject private var store: BrowserStore
     @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var sync = Sync.shared
     @State private var picksBackup = false
     @State private var backup: BrowserState?
     @State private var export: EdgeExport?
@@ -16,6 +17,9 @@ struct SettingsView: View {
                     NavigationLink("Customize top bar") { BarEditor() }
                     Toggle("Show status bar", isOn: Binding(
                         get: { store.state.hidesStatusBar != true }, set: { store.setStatusBarHidden(!$0) }))
+                    Toggle("Address bar at the bottom", isOn: isOn(\.barAtBottom))
+                    Toggle("Hide the address bar while scrolling down", isOn: isOn(\.hidesBarOnScroll))
+                    Toggle("Hide the tab column", isOn: isOn(\.hidesStrip))
                     Toggle("Keep tab names open", isOn: Binding(
                         get: { store.state.isTabListPinned }, set: { store.setTabListPinned($0) }))
                     Toggle("Open tab names when the mouse is over them", isOn: isNotOff(\.opensOnHover))
@@ -31,7 +35,20 @@ struct SettingsView: View {
                 } footer: {
                     Text("What you type goes to \(store.state.searchEngine.name) as you type it. Never in private tabs.")
                 }
+                swipes
+                Section {
+                    Toggle("Closing a half also closes its tab", isOn: isOn(\.closesHalves))
+                } header: {
+                    Text("Split screen")
+                } footer: {
+                    Text("When this is off, a tab that was open before the split goes back to its place in the strip.")
+                }
                 DownloadSettings()
+                Section {
+                    NavigationLink { SyncSettings() } label: { LabeledContent("Sync", value: sync.code == nil ? "Off" : "On") }
+                } footer: {
+                    Text("Keeps your workspaces the same on your PC and your iPad, through your own server.")
+                }
                 Section {
                     Button("Save a backup") { dismiss(); store.makeBackup() }
                     Button("Restore a backup or import from Edge") { picksBackup = true }
@@ -84,6 +101,29 @@ struct SettingsView: View {
             case nil: problem = "That file isn't a \(AppInfo.name) backup or an Edge export."
             }
         }
+    }
+
+    private var swipes: some View {
+        Section {
+            picker("From the left edge", \.leftSwipe, EdgeSwipe.allCases, store.state.onLeftSwipe) { $0.title }
+            picker("From the right edge", \.rightSwipe, EdgeSwipe.allCases, store.state.onRightSwipe) { $0.title }
+            picker("Along the address bar", \.barSwipe, BarSwipe.allCases, store.state.onBarSwipe) { $0.title }
+        } header: {
+            Text("Swipes")
+        } footer: {
+            Text("With \u{201C}Go back\u{201D} on the left and \u{201C}Go forward\u{201D} on the right, you see the other page while you swipe.")
+        }
+    }
+
+    private func picker<Choice: RawRepresentable & Hashable>(_ title: String, _ part: WritableKeyPath<BrowserState, String?>, _ all: [Choice], _ now: Choice,
+                                                             name: @escaping (Choice) -> String) -> some View where Choice.RawValue == String {
+        Picker(title, selection: Binding(get: { now }, set: { store.set(part, $0.rawValue) })) {
+            ForEach(all, id: \.self) { Text(name($0)) }
+        }
+    }
+
+    private func isOn(_ part: WritableKeyPath<BrowserState, Bool?>) -> Binding<Bool> {
+        Binding(get: { store.state[keyPath: part] == true }, set: { store.set(part, $0 ? true : nil) })
     }
 
     private func isNotOff(_ part: WritableKeyPath<BrowserState, Bool?>) -> Binding<Bool> {

@@ -13,7 +13,13 @@ struct LinderoApp: App {
                 .onOpenURL { if let url = ExternalLink.webAddress(in: $0) { store.open(url) } }
         }
         .onChange(of: phase) {
-            if phase == .active { store.followSystemAppearance() } else { store.saveEverything() }
+            if phase == .active {
+                store.followSystemAppearance()
+                Sync.shared.wake()
+            } else {
+                store.saveEverything()
+                if phase == .background { Sync.shared.sleep() }
+            }
         }
     }
 }

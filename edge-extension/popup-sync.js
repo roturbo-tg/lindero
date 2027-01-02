@@ -50,7 +50,9 @@
   $("space").onchange = choose;
 
   /// Edge asks before an extension may talk to a new address.
-  async function allowed(servers) {
+  async function allowed(servers, pending) {
+    // The pop-up may close while Edge asks. sync.js then goes on with this by itself.
+    chrome.storage.session.set({ pending });
     const origins = servers.map((s) => `${new URL(s).protocol}//${new URL(s).hostname}/*`);
     return chrome.permissions.request({ origins }).catch(() => false);
   }
@@ -60,15 +62,17 @@
     const code = $("code").value.trim();
     let servers;
     try { servers = JSON.parse(atob(code.replace("lindero-sync:", "").replaceAll("-", "+").replaceAll("_", "/"))).s; } catch { return say("That isn't a Lindero sync code."); }
-    if (!(await allowed(servers))) return say("Edge has to be allowed to reach the server.");
-    await run("connect", { code }, "Connected. Now choose which workspace this window is.");
+    const job = crypto.randomUUID();
+    if (!(await allowed(servers, { job, code }))) return say("Edge has to be allowed to reach the server.");
+    await run("connect", { job, code }, "Connected. Now choose which workspace this window is.");
   };
   $("fromServer").onsubmit = async (event) => {
     event.preventDefault();
     const servers = $("server").value.trim().split(/[\s,]+/).map((s) => (/^https?:\/\//.test(s) ? s : `http://${s}`).replace(/\/+$/, ""));
     try { servers.forEach((s) => new URL(s)); } catch { return say("That isn't an address."); }
-    if (!(await allowed(servers))) return say("Edge has to be allowed to reach the server.");
-    await run("connect", { servers }, "Done. Link this window, then copy the code for the iPad.");
+    const job = crypto.randomUUID();
+    if (!(await allowed(servers, { job, servers }))) return say("Edge has to be allowed to reach the server.");
+    await run("connect", { job, servers }, "Done. Link this window, then copy the code for the iPad.");
   };
   $("link").onsubmit = async (event) => {
     event.preventDefault();

@@ -265,6 +265,13 @@ chrome.alarms.onAlarm.addListener(wake);
 
 // MARK: What the pop-up asks for
 
+let lastJob = null;
+chrome.permissions.onAdded.addListener(async () => {
+  const { pending } = await chrome.storage.session.get("pending");
+  await chrome.storage.session.remove("pending");
+  if (pending) await inTurn(() => actions.connect(pending));
+});
+
 const actions = {
   async status({ windowId }) {
     await load();
@@ -278,7 +285,9 @@ const actions = {
     };
   },
   /// With a code from another device, or with a server's address to make a new one.
-  async connect({ code, servers }) {
+  async connect({ job, code, servers }) {
+    if (job && job === lastJob) return saved.code ? {} : { error: problem || "That didn't work." };
+    lastJob = job;
     const text = code ?? makeCode(servers), found = await readCode(text);
     if (!found) return { error: "That isn't a Lindero sync code." };
     await load();

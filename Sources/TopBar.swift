@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import WebKit
 
 struct TopBar: View {
     @EnvironmentObject private var store: BrowserStore
@@ -18,11 +19,15 @@ struct TopBar: View {
     private func bar(width: CGFloat) -> some View {
         let theme = store.theme
         let pinned = store.state.workspaces.filter(\.isPinned)
-        let room = width - CGFloat(pinned.count + 1) * 44 - 5 * 48 - 220
+        let isStripHidden = store.state.hidesStrip == true && !store.state.isTabListPinned
+        let room = width - CGFloat(pinned.count + 1) * 44 - 5 * 48 - 220 - (isStripHidden ? 48 : 0)
         let fitting = max(0, Int(room / 48))
         let buttons = extensions.items.filter { $0.isPinned && $0.isOn }.prefix(fitting)
         let items = store.state.bar.prefix(fitting - buttons.count)
         return HStack(spacing: 4) {
+            if isStripHidden {
+                IconButton(symbol: "sidebar.left", label: "Show the tab column", size: 18) { withAnimation(.easeOut(duration: 0.2)) { store.set(\.hidesStrip, nil) } }
+            }
             HStack(spacing: 0) {
                 IconButton(symbol: "square.on.square", label: "All workspaces") { showsWorkspaces.toggle() }
                 ForEach(pinned) { workspace in
@@ -83,7 +88,7 @@ struct TopBar: View {
             }
             AddressField(text: url ?? "", tabID: store.activeTabID,
                          focusCount: store.focusAddress, blurCount: store.blurAddress, muted: theme.muted,
-                         typed: { store.addressTyped($0) }, go: { store.go($0) })
+                         typed: { store.addressTyped($0) }, editing: { store.isEditingAddress = $0 }, go: { store.go($0) })
             if url != nil {
                 Button { store.toggleFavorite() } label: {
                     Image(systemName: isFavorite ? "star.fill" : "star")
@@ -102,12 +107,22 @@ struct TopBar: View {
         .background(theme.field, in: Capsule())
         .contentShape(Capsule())
         .onTapGesture { store.focusAddressBar() }
+        .simultaneousGesture(DragGesture(minimumDistance: 24).onEnded { drag in
+            let across = drag.translation.width
+            guard !store.isEditingAddress, abs(across) > 50, abs(across) > 2 * abs(drag.translation.height) else { return }
+            switch store.state.onBarSwipe {
+            case .nothing: break
+            case .tabs: store.selectNeighbour(across < 0 ? 1 : -1)
+            case .workspaces: store.selectNextWorkspace(across < 0 ? 1 : -1)
+            }
+        })
     }
 
     private var moreMenu: some View {
         Menu {
             Section {
                 entry(.newTab)
+                entry(.closeTab)
                 entry(.privateTab)
                 entry(.reopenTab)
                 entry(.tabSearch)
@@ -192,6 +207,7 @@ private struct BarButton: View {
 
     private var isAvailable: Bool {
         switch item {
+        case .closeTab: return store.workspace.activeTab?.pinned != true && (store.workspace.activeTab?.url != nil || store.workspace.tabs.count > 1)
         case .find, .zoomIn, .zoomOut, .mobileSite, .print, .screenshot: return store.activePage != nil
         case .reopenTab: return !store.state.recentlyClosed.isEmpty
         default: return true
@@ -203,16 +219,39 @@ private struct PageButtons: View {
     @ObservedObject var page: WebTab
 
     var body: some View {
-        IconButton(symbol: "arrow.left", label: "Back") { page.goBack() }
+        // Read here, so the lists are made again whenever the page changes.
+        let _ = (page.url, page.isLoading)
+        button("arrow.left", "Back", page.backPages) { page.goBack() }
             .disabled(!page.canGoBack).opacity(page.canGoBack ? 1 : 0.35)
         if page.canGoForward {
-            IconButton(symbol: "arrow.right", label: "Forward") { page.goForward() }
+            button("arrow.right", "Forward", page.forwardPages) { page.goForward() }
         }
         if page.isLoading {
             IconButton(symbol: "xmark", label: "Stop") { page.stop() }
         } else {
             IconButton(symbol: "arrow.clockwise", label: "Reload") { page.reload() }
         }
+    }
+}
+
+private extension PageButtons {
+    /// A tap goes one page. Held down, it lists them, and the finger can slide to one and let go.
+    func button(_ symbol: String, _ label: String, _ pages: [WKBackForwardListItem], action: @escaping () -> Void) -> some View {
+        Menu {
+            ForEach(Array(pages.enumerated()), id: \.offset) { _, item in
+                Button { page.go(to: item) } label: {
+                    Text(item.title.flatMap { $0.isEmpty ? nil : $0 } ?? item.url.host() ?? item.url.absoluteString)
+                    Text(item.url.host() ?? "")
+                }
+            }
+        } label: {
+            Image(systemName: symbol).font(.system(size: 19, weight: .medium)).frame(width: 44, height: 44).contentShape(Rectangle())
+        } primaryAction: { action() }
+            .menuOrder(.fixed)
+            .buttonStyle(.plain)
+            .hoverEffect(.highlight)
+            .accessibilityLabel(label)
+            .accessibilityHint("Hold for a list of pages")
     }
 }
 
@@ -238,6 +277,7 @@ private struct AddressField: UIViewRepresentable {
     let muted: Color
     /// nil when typing has ended.
     let typed: (String?) -> Void
+    let editing: (Bool) -> Void
     let go: (String) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -289,6 +329,7 @@ private struct AddressField: UIViewRepresentable {
 
         func textFieldDidBeginEditing(_ field: UITextField) {
             field.text = parent.text
+            parent.editing(true)
             DispatchQueue.main.async { field.selectAll(nil) }
         }
 
@@ -297,6 +338,7 @@ private struct AddressField: UIViewRepresentable {
         func textFieldDidEndEditing(_ field: UITextField) {
             field.text = AddressField.short(parent.text)
             parent.typed(nil)
+            parent.editing(false)
         }
 
         func textFieldShouldReturn(_ field: UITextField) -> Bool {

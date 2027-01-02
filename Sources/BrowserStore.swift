@@ -14,6 +14,7 @@ enum Editor: Identifiable {
     case workspace(Workspace)
     case newWorkspace
     case settings
+    case sync
     case favorites
     case screenshot(UIImage)
 
@@ -23,6 +24,7 @@ enum Editor: Identifiable {
         case .workspace(let workspace): return workspace.id.uuidString
         case .newWorkspace: return "new"
         case .settings: return "settings"
+        case .sync: return "sync"
         case .favorites: return "favorites"
         case .screenshot: return "screenshot"
         }
@@ -40,6 +42,7 @@ final class BrowserStore: ObservableObject {
             guard state != oldValue else { return }
             scheduleSave()
             Extensions.shared.tabsChanged()
+            if state.workspaces != oldValue.workspaces { Sync.shared.changed() }
         }
     }
     @Published private(set) var loaded: [UUID: WebTab] = [:]
@@ -61,8 +64,14 @@ final class BrowserStore: ObservableObject {
     @Published private(set) var searchWords: [String] = []
     /// Tabs ticked in the strip. nil when not choosing several.
     @Published var picked: Set<UUID>?
-    /// A tab is being dragged, so the page shows where it can be dropped.
-    @Published private(set) var isDraggingTab = false
+    /// What is being dragged in the strip: a tab's ID, or "group " and a group's ID.
+    @Published private(set) var dragged: String?
+    /// The address bar has the keyboard.
+    @Published var isEditingAddress = false
+    /// The width while its edge is being dragged.
+    @Published var liveStripWidth: CGFloat?
+    /// The page was scrolled down, and the address bar made room.
+    @Published private(set) var isBarAway = false
 
     /// Most recently shown last. The oldest pages are put away past this many.
     private var recent: [UUID] = []
@@ -80,7 +89,7 @@ final class BrowserStore: ObservableObject {
 
     init() {
         state = Storage.loadState()
-        Storage.removeSessions(except: Set(state.workspaces.flatMap { $0.tabs.map(\.id) }))
+        Storage.removeSessions(except: keptTabs)
         Storage.keepDailyCopy(state)
         Downloads.shared.announce = { [weak self] in self?.show($0) }
         Downloads.shared.settings = { [weak self] in self?.state ?? BrowserState() }
@@ -97,6 +106,8 @@ final class BrowserStore: ObservableObject {
         guard loaded.isEmpty, !hasStarted else { return }
         hasStarted = true
         Extensions.shared.store = self
+        Sync.shared.store = self
+        Sync.shared.wake()
         Task {
             // Ad blocking has to be in place before the first page. If an extension is slow, the page doesn't wait for it.
             let loading = Task { await Extensions.shared.loadAll() }
@@ -139,6 +150,9 @@ final class BrowserStore: ObservableObject {
         for (id, page) in loaded where !isPrivate(id) { page.saveSession() }
     }
 
+    /// Open tabs, and closed ones that can still be brought back with their history.
+    private var keptTabs: Set<UUID> { Set(state.workspaces.flatMap { $0.tabs.map(\.id) } + state.recentlyClosed.flatMap(\.tabIDs)) }
+
     private func owner(of id: UUID) -> Workspace? { state.workspaces.first { $0.index(of: id) != nil } }
     func isPrivate(_ id: UUID) -> Bool { owner(of: id)?.hidden == true }
     func tab(_ id: UUID) -> BrowserTab? { owner(of: id)?.tabs.first { $0.id == id } }
@@ -148,6 +162,7 @@ final class BrowserStore: ObservableObject {
     func followSystemAppearance() { loaded.values.forEach { $0.followSystemAppearance() } }
 
     private func showActiveTab() {
+        isBarAway = false
         for id in state.active.visibleTabIDs {
             if loaded[id] == nil, let text = state.active.tabs.first(where: { $0.id == id })?.url, let url = URL(string: text) {
                 let page = makePage(id, for: url)
@@ -224,15 +239,19 @@ final class BrowserStore: ObservableObject {
     private func discardPages() {
         let keep = Set(state.workspaces.flatMap { $0.tabs.map(\.id) })
         for id in Array(loaded.keys) where !keep.contains(id) {
-            loaded.removeValue(forKey: id)?.close()
+            guard let page = loaded.removeValue(forKey: id) else { continue }
+            // For when it's reopened.
+            if state.recentlyClosed.contains(where: { $0.tabIDs.contains(id) }) { page.saveSession() }
+            page.close()
             recent.removeAll { $0 == id }
         }
-        Storage.removeSessions(except: keep)
+        Storage.removeSessions(except: keptTabs)
         let workspaces = Set(state.workspaces.map(\.id))
         privateData = privateData.filter { workspaces.contains($0.key) }
     }
 
     func pageChanged(_ id: UUID, url: URL?, title: String?) {
+        if let url { Sync.shared.pageMoved(id, from: tab(id)?.url, to: url.absoluteString, byItself: loaded[id]?.isLanding == true) }
         state.updateTab(id) { tab in
             if let url {
                 tab.url = url.absoluteString
@@ -307,6 +326,7 @@ final class BrowserStore: ObservableObject {
         switch item {
         case .extensions: toggle(.extensions)
         case .tabSearch: toggle(.tabSearch)
+        case .closeTab: closeUnlessPinned(activeTabID)
         case .privateTab: newPrivateTab()
         case .screenshot: takeScreenshot()
         case .split: toggleSplit()
@@ -369,7 +389,7 @@ final class BrowserStore: ObservableObject {
             navigate(other, to: url)
         } else {
             let new = state.active.addTab(url: url.absoluteString, after: id, activate: false)
-            state.active.openSplit(id, new)
+            state.active.openSplit(id, new, isNew: true)
         }
         showActiveTab()
     }
@@ -462,7 +482,7 @@ final class BrowserStore: ObservableObject {
         } else {
             let left = activeTabID
             let right = state.active.addTab(url: nil, after: left, activate: true)
-            state.active.openSplit(left, right)
+            state.active.openSplit(left, right, isNew: true)
             showActiveTab()
         }
     }
@@ -475,9 +495,16 @@ final class BrowserStore: ObservableObject {
         showActiveTab()
     }
 
+    /// The X on one half. Unless chosen otherwise, a tab that was open before the split only leaves the screen.
+    func closeHalf(_ id: UUID) {
+        if state.closesHalves == true || workspace.closesWithHalf(id) { return closeTab(id) }
+        state.active.leaveSplit(id)
+        showActiveTab()
+    }
+
     func splitWith(_ id: UUID, onLeft: Bool = false) {
-        guard id != activeTabID else { return }
-        if onLeft { state.active.openSplit(id, activeTabID) } else { state.active.openSplit(activeTabID, id) }
+        guard id != activeTabID, workspace.pair(of: id)?.partner(of: id) != activeTabID else { return }
+        if onLeft { state.active.openSplit(id, activeTabID, guest: id) } else { state.active.openSplit(activeTabID, id, guest: id) }
         state.active.activeTabID = id
         showActiveTab()
     }
@@ -499,20 +526,22 @@ final class BrowserStore: ObservableObject {
 
     // MARK: Dragging
 
-    func dragBegan() {
-        isDraggingTab = true
-        // iPadOS doesn't say when a drag is given up outside the page, so this never stays for long.
+    func dragBegan(_ text: String) {
+        dragged = text
+        // iPadOS doesn't say when a drag is given up. Nothing shows because of this alone, so it can stay for a while.
         dragTask?.cancel()
         dragTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(12))
-            if !Task.isCancelled { self?.isDraggingTab = false }
+            try? await Task.sleep(for: .seconds(40))
+            if !Task.isCancelled { self?.dragged = nil }
         }
     }
 
     func dragEnded() {
         dragTask?.cancel()
-        isDraggingTab = false
+        dragged = nil
     }
+
+    var draggedTab: UUID? { dragged.flatMap(UUID.init(uuidString:)) }
 
     func duplicate(_ id: UUID) {
         guard let tab = state.active.tabs.first(where: { $0.id == id }) else { return }
@@ -675,21 +704,30 @@ final class BrowserStore: ObservableObject {
         select(rows[(at + step + rows.count) % rows.count][0].id)
     }
 
-    /// Something was dropped on a tab or a group. Groups are told apart by a word in front.
-    func drop(_ text: String?, onto target: UUID) -> Bool {
+    /// Dropped above or below a tab.
+    func drop(beside target: UUID, below: Bool) {
+        guard let text = dragged else { return }
         dragEnded()
-        guard let text else { return false }
-        if let group = Self.groupID(in: text) {
-            state.active.moveGroup(group, onto: target)
-            return true
+        if let group = Self.groupID(in: text) { state.active.moveGroup(group, beside: target, below: below) }
+        else if let id = UUID(uuidString: text) { state.active.moveTab(id, beside: target, below: below) }
+    }
+
+    /// Dropped on a group's label: into the group, or above it and outside any group.
+    func drop(onGroup target: UUID, above: Bool) {
+        guard let text = dragged else { return }
+        dragEnded()
+        if let group = Self.groupID(in: text) { if group != target { state.active.moveGroup(group, beside: target, below: !above) } }
+        else if let id = UUID(uuidString: text) {
+            if above { state.active.moveTab(id, above: target) } else { state.active.moveTab(id, toGroup: target) }
         }
-        guard let id = UUID(uuidString: text) else { return false }
-        if workspace.groups.contains(where: { $0.id == target }) {
-            state.active.moveTab(id, toGroup: target)
-        } else {
-            state.active.moveTab(id, onto: target)
-        }
-        return true
+    }
+
+    /// Dropped in the empty space under the last tab: outside any group.
+    func dropAtEnd() {
+        guard let text = dragged else { return }
+        dragEnded()
+        if let group = Self.groupID(in: text) { state.active.moveGroup(group, beside: nil, below: true) }
+        else if let id = UUID(uuidString: text) { state.active.moveTab(id, above: nil) }
     }
 
     static func dragText(group id: UUID) -> String { "group " + id.uuidString }
@@ -775,6 +813,65 @@ final class BrowserStore: ObservableObject {
         showActiveTab()
     }
 
+    // MARK: Sync
+
+    /// Changes that came from other devices.
+    func applySync(_ work: (inout BrowserState) -> Set<UUID>) {
+        var new = state
+        let moved = work(&new)
+        guard new != state else { return }
+        for id in loaded.keys where new.recentlyClosed.contains(where: { $0.tabIDs.contains(id) }) { loaded[id]?.saveSession() }
+        state = new
+        for id in moved {
+            if isVisible(id), let page = loaded[id], let url = tab(id)?.url.flatMap(URL.init(string:)) {
+                page.load(url)
+                page.startLanding()
+            } else {
+                // Its history belongs to the old address.
+                loaded.removeValue(forKey: id)?.close()
+                recent.removeAll { $0 == id }
+                Storage.removeSession(id)
+            }
+        }
+        discardPages()
+        if hasStarted { showActiveTab() }
+    }
+
+    func joinSync(_ doc: SyncDoc, keepsMine: Bool) {
+        Storage.keepCopyBeforeRestore(state)
+        for (id, page) in loaded where !isPrivate(id) { page.saveSession() }
+        for page in loaded.values { page.close() }
+        loaded = [:]
+        recent = []
+        picked = nil
+        var new = state
+        for (old, id) in new.join(doc, keepsMine: keepsMine) { Storage.moveSession(from: old, to: id) }
+        state = new
+        showActiveTab()
+    }
+
+    // MARK: Swipes and bars
+
+    var stripWidth: CGFloat { liveStripWidth ?? state.stripWidth.map { CGFloat($0) } ?? TabStrip.standard }
+
+    func setStripWidth(_ width: CGFloat) {
+        liveStripWidth = nil
+        state.stripWidth = Double(width.rounded())
+    }
+
+    /// The address bar makes room while reading, and comes back when scrolling up. Returns how far the page moves on screen because of it.
+    func pageScrolled(_ id: UUID, down: Bool) -> CGFloat {
+        guard state.hidesBarOnScroll == true, id == activeTabID, isBarAway != down, !isEditingAddress, panel == nil, !showsSite else { return 0 }
+        isBarAway = down
+        return state.barAtBottom == true ? 0 : down ? 52 : -52
+    }
+
+    func selectNextWorkspace(_ step: Int) {
+        let all = state.workspaces.filter { !$0.hidden || $0.id == state.activeWorkspaceID }
+        guard all.count > 1, let at = all.firstIndex(where: { $0.id == state.activeWorkspaceID }) else { return }
+        selectWorkspace(all[(at + step + all.count) % all.count].id)
+    }
+
     // MARK: Settings
 
     func setBar(_ items: [BarItem]) { state.bar = items }
@@ -784,7 +881,11 @@ final class BrowserStore: ObservableObject {
     func setRule(for site: String, workspace: UUID?) { state.setRule(for: site, workspace: workspace) }
 
     /// For simple switches in Settings.
-    func set<Value>(_ part: WritableKeyPath<BrowserState, Value>, _ value: Value) { state[keyPath: part] = value }
+    func set<Value>(_ part: WritableKeyPath<BrowserState, Value>, _ value: Value) {
+        state[keyPath: part] = value
+        loaded.values.forEach { $0.followSwipeSettings() }
+        if state.hidesBarOnScroll != true { isBarAway = false }
+    }
 
     func permission(_ kind: String, for host: String) -> Bool? { state.sitePermissions?["\(kind) \(host)"] }
 
@@ -811,6 +912,7 @@ final class BrowserStore: ObservableObject {
         recent = []
         picked = nil
         state = backup
+        isBarAway = false
         showActiveTab()
         show(Notice(text: "Workspaces restored"))
     }

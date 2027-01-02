@@ -118,6 +118,13 @@ enum Storage {
 
     static func saveSession(_ data: Data, for id: UUID) { try? data.write(to: sessionFile(id), options: .atomic) }
 
+    static func removeSession(_ id: UUID) { try? FileManager.default.removeItem(at: sessionFile(id)) }
+
+    static func moveSession(from old: UUID, to new: UUID) {
+        removeSession(new)
+        try? FileManager.default.moveItem(at: sessionFile(old), to: sessionFile(new))
+    }
+
     static func removeSessions(except keep: Set<UUID>) {
         let names = Set(keep.map(\.uuidString))
         let files = (try? FileManager.default.contentsOfDirectory(at: folder("Sessions"), includingPropertiesForKeys: nil)) ?? []

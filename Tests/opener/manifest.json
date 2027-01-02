@@ -1,0 +1,2 @@
+{ "manifest_version": 3, "name": "Opener", "version": "1", "description": "Opens a page in another way every time.", "permissions": ["tabs", "storage", "notifications"],
+  "action": { "default_popup": "popup.html" }, "background": { "service_worker": "background.js" } }

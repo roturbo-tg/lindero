@@ -12,7 +12,7 @@ struct PageArea: View {
                 Pane(id: store.activeTabID)
             }
         }
-        .overlay { if store.isDraggingTab { DropZones() } }
+        .overlay { if store.draggedTab != nil { PageDrop() } }
         .background(MouseButtons { button in
             switch button {
             case .middle: break
@@ -43,40 +43,85 @@ private struct Pane: View {
     }
 }
 
-/// Shown while a tab is dragged: dropping it on a side opens it there, beside the page.
-private struct DropZones: View {
+/// Takes a tab that is dropped on a side of the page and opens it there. Nothing shows until the tab is really over the page.
+private struct PageDrop: View {
     @EnvironmentObject private var store: BrowserStore
-    @State private var target: Bool?
+    /// nil when it's not over the page. Otherwise how far from the left, from 0 to 1.
+    @State private var place: Double?
 
     var body: some View {
-        HStack(spacing: 0) {
-            zone(onLeft: true)
-            Color.clear.contentShape(Rectangle()).onTapGesture { store.dragEnded() }
-            zone(onLeft: false)
+        ZStack {
+            if let place {
+                HStack(spacing: 0) {
+                    zone(onLeft: true, isOn: place < 0.35)
+                    Color.clear
+                    zone(onLeft: false, isOn: place > 0.65)
+                }
+                .transition(.opacity)
+                .allowsHitTesting(false)
+            }
+            TabDropArea { place = $0 } dropped: { at in
+                let id = store.draggedTab
+                store.dragEnded()
+                guard let id, !store.isVisible(id), at < 0.35 || at > 0.65 else { return }
+                store.splitWith(id, onLeft: at < 0.35)
+            }
         }
-        .onDisappear { target = nil }
+        .animation(.easeOut(duration: 0.15), value: place == nil)
     }
 
-    private func zone(onLeft: Bool) -> some View {
-        let isOn = target == onLeft
-        return RoundedRectangle(cornerRadius: 14, style: .continuous)
+    private func zone(onLeft: Bool, isOn: Bool) -> some View {
+        RoundedRectangle(cornerRadius: 14, style: .continuous)
             .fill(store.theme.tint.opacity(isOn ? 0.45 : 0.14))
             .overlay {
-                Label("Open on this side", systemImage: onLeft ? "rectangle.lefthalf.filled" : "rectangle.righthalf.filled")
-                    .font(.system(size: 16, weight: .semibold)).labelStyle(.iconOnly).font(.system(size: 34))
-                    .foregroundStyle(store.theme.text)
+                Image(systemName: onLeft ? "rectangle.lefthalf.filled" : "rectangle.righthalf.filled")
+                    .font(.system(size: 34, weight: .semibold)).foregroundStyle(store.theme.text)
             }
             .padding(10)
-            .contentShape(Rectangle())
-            .onTapGesture { store.dragEnded() }
-            .dropDestination(for: String.self) { items, _ in
-                store.dragEnded()
-                guard let id = items.first.flatMap(UUID.init(uuidString:)), !store.isVisible(id) else { return false }
-                store.splitWith(id, onLeft: onLeft)
-                return true
-            } isTargeted: { over in
-                if over { target = onLeft } else if target == onLeft { target = nil }
-            }
+    }
+}
+
+/// On top of the page while a tab is dragged. Touches go through to the page, drags don't.
+private struct TabDropArea: UIViewRepresentable {
+    let moved: (Double?) -> Void
+    let dropped: (Double) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+    func makeUIView(context: Context) -> Area {
+        let view = Area()
+        view.addInteraction(UIDropInteraction(delegate: context.coordinator))
+        return view
+    }
+    func updateUIView(_ view: Area, context: Context) { context.coordinator.parent = self }
+
+    final class Area: UIView {
+        override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+            if let type = event?.type, [.touches, .hover, .scroll, .transform, .presses].contains(type) { return nil }
+            return super.hitTest(point, with: event)
+        }
+    }
+
+    final class Coordinator: NSObject, UIDropInteractionDelegate {
+        var parent: TabDropArea
+        init(_ parent: TabDropArea) { self.parent = parent }
+
+        private func place(_ session: UIDropSession, _ interaction: UIDropInteraction) -> Double {
+            guard let view = interaction.view, view.bounds.width > 0 else { return 0.5 }
+            return session.location(in: view).x / view.bounds.width
+        }
+        func dropInteraction(_ interaction: UIDropInteraction, canHandle session: UIDropSession) -> Bool { session.localDragSession != nil }
+        func dropInteraction(_ interaction: UIDropInteraction, sessionDidUpdate session: UIDropSession) -> UIDropProposal {
+            let at = place(session, interaction)
+            parent.moved(at)
+            return UIDropProposal(operation: at < 0.35 || at > 0.65 ? .move : .cancel)
+        }
+        func dropInteraction(_ interaction: UIDropInteraction, sessionDidExit session: UIDropSession) { parent.moved(nil) }
+        func dropInteraction(_ interaction: UIDropInteraction, sessionDidEnd session: UIDropSession) { parent.moved(nil) }
+        func dropInteraction(_ interaction: UIDropInteraction, performDrop session: UIDropSession) {
+            let at = place(session, interaction)
+            parent.moved(nil)
+            parent.dropped(at)
+        }
     }
 }
 
@@ -177,6 +222,7 @@ private struct HalfBar: View {
                 }
                 Section {
                     Button("Separate into two tabs", systemImage: "rectangle.split.2x1.slash") { store.endSplit(id) }
+                    if !isEmpty { Button("Close this tab", systemImage: "xmark", role: .destructive) { store.closeTab(id) } }
                 }
             } label: {
                 Image(systemName: "ellipsis").font(.system(size: 15, weight: .semibold)).frame(width: 44, height: 38).contentShape(Rectangle())
@@ -184,12 +230,12 @@ private struct HalfBar: View {
             .buttonStyle(.plain)
             .hoverEffect(.highlight)
             .accessibilityLabel("Split screen options")
-            Button { store.closeTab(id) } label: {
+            Button { store.closeHalf(id) } label: {
                 Image(systemName: "xmark").font(.system(size: 14, weight: .semibold)).frame(width: 44, height: 38).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .hoverEffect(.highlight)
-            .accessibilityLabel(isEmpty ? "Close this half" : "Close \(tab.name)")
+            .accessibilityLabel("Close this half")
         }
         .frame(height: 38)
         .background(isOn ? store.theme.selected : store.theme.field)
@@ -342,18 +388,74 @@ private struct LoadedPage: View {
     }
 }
 
-/// Holds whichever web view belongs to the active tab.
+/// Puts a web page on screen.
 private struct WebViewHost: UIViewRepresentable {
-    let webView: WKWebView
+    let webView: PageView
 
-    func makeUIView(context: Context) -> UIView { UIView() }
+    func makeUIView(context: Context) -> PageHolder { PageHolder() }
+    func updateUIView(_ holder: PageHolder, context: Context) { holder.show(webView) }
+    static func dismantleUIView(_ holder: PageHolder, coordinator: ()) { holder.leave() }
+}
 
-    func updateUIView(_ holder: UIView, context: Context) {
-        guard holder.subviews.first !== webView else { return }
-        holder.subviews.forEach { $0.removeFromSuperview() }
-        webView.frame = holder.bounds
-        webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        holder.addSubview(webView)
+/// A web view can only be in one place. When the interface changes, such as into a split, there is an old and a new place for a moment,
+/// and if the old one took the page back, the new one stayed blank. So the newest place on screen always wins, and looks again at every layout.
+final class PageHolder: UIView {
+    private static var count = 0
+    private let number: Int
+    private var page: PageView?
+    private var isDone = false
+
+    init() {
+        Self.count += 1
+        number = Self.count
+        super.init(frame: .zero)
+    }
+    required init?(coder: NSCoder) { nil }
+
+    func show(_ new: PageView) {
+        if page !== new {
+            page?.holders.remove(self)
+            if page?.superview === self { page?.removeFromSuperview() }
+            page = new
+            new.holders.add(self)
+        }
+        claim()
+    }
+
+    func claim() {
+        guard !isDone, window != nil, let page else { return }
+        if page.superview === self {
+            if page.frame != bounds { page.frame = bounds }
+            return
+        }
+        if let other = page.superview as? PageHolder {
+            if !other.isDone, other.window != nil, other.number > number { return }
+        } else if page.superview != nil, page.fullscreenState != .notInFullscreen {
+            // A video in full screen has the page for now.
+            return
+        }
+        page.frame = bounds
+        page.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        addSubview(page)
+    }
+
+    /// This place is going away. If the page is still shown somewhere else, it goes there.
+    func leave() {
+        isDone = true
+        guard let page else { return }
+        page.holders.remove(self)
+        if page.superview === self { page.removeFromSuperview() }
+        page.showAgain()
+        self.page = nil
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        claim()
+    }
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        claim()
     }
 }
 

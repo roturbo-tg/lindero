@@ -139,6 +139,13 @@ enum MissingFeatures {
         add(root, 'management', () => group({ getSelf: (...all) => answer(self())(...all), getAll: answer([]) }));
         add(root, 'privacy', () => group({}, () => group({}, setting)));
         add(root, 'downloads', () => group({ search: answer([]), download: () => Promise.reject(new Error('Not available in Lindero')) }));
+        // One window is all there is here, so a new one becomes a tab.
+        add(root, 'windows', () => group({}));
+        add(root?.windows, 'create', () => async (what = {}) => {
+          const urls = [what.url ?? []].flat();
+          for (const url of urls) await api.tabs.create({ url: new URL(url, location.href).href });
+          return { id: api.windows?.WINDOW_ID_CURRENT ?? -2, focused: true, type: 'normal' };
+        });
         // Settings from an administrator: there are none.
         (globalThis.linderoKept ??= []).push(root?.storage);
         add(root?.storage, 'managed', () => group({ get: answer({}), getKeys: answer([]), getBytesInUse: answer(0) }));

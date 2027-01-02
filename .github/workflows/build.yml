@@ -20,9 +20,11 @@ jobs:
       - name: Check the tab, group and address rules
         run: |
           mkdir -p build
-          swiftc -swift-version 5 Sources/Model.swift Sources/Zip.swift Sources/MissingFeatures.swift Tests/main.swift -o build/tests
+          swiftc -swift-version 5 Sources/Model.swift Sources/SyncDoc.swift Sources/Zip.swift Sources/MissingFeatures.swift Tests/main.swift -o build/tests
           build/tests
           unzip -t build/filled.zip
+      - name: Check the sync rules and the service
+        run: node Tests/sync.mjs && python3 Tests/server.py
       - run: ./build.sh
       - uses: actions/upload-artifact@v4
         with:
