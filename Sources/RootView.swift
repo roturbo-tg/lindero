@@ -160,6 +160,23 @@ struct RootView: View {
         case "site": store.showsSite = true
         case "private": store.newPrivateTab(URL(string: "https://example.com"))
         case "screenshot": Task { try? await Task.sleep(for: .seconds(12)); store.takeScreenshot() }
+        case "back":
+            // Three ways to get to another page, and whether the back button knows about each.
+            Task {
+                try? await Task.sleep(for: .seconds(15))
+                for (name, step) in [("link", "location.href = 'https://example.org/'"), ("inside", "history.pushState({}, '', '/inside')"),
+                                     ("broken", "location.href = 'https://nothing.invalid/'")] {
+                    guard let page = store.activePage else { return }
+                    _ = try? await page.webView.evaluateJavaScript(step + "; 0")
+                    try? await Task.sleep(for: .seconds(10))
+                    Extensions.shared.log("BACK \(name): button \(page.canGoBack), WebKit \(page.webView.canGoBack), list \(page.webView.backForwardList.backList.count), failed \(page.failure != nil)")
+                }
+                for _ in 0..<3 {
+                    store.activePage?.goBack()
+                    try? await Task.sleep(for: .seconds(4))
+                    Extensions.shared.log("BACK went to \(store.activePage?.url?.absoluteString ?? "nothing"), button \(store.activePage?.canGoBack == true)")
+                }
+            }
         case "wholepage":
             Task {
                 try? await Task.sleep(for: .seconds(12))

@@ -82,15 +82,17 @@ done
 
 # Files: a download sorted by kind, and a whole page as picture and PDF.
 files="$(xcrun simctl get_app_container "$device" $id data)/Documents/Downloads"
-for view in download wholepage; do
+for view in download wholepage back; do
     xcrun simctl terminate "$device" $id
     cp Tests/state.json "$folder/state.json"
     SIMCTL_CHILD_LINDERO_SHOW=$view xcrun simctl launch "$device" $id
-    sleep 45
+    sleep $([ $view = back ] && echo 70 || echo 45)
     xcrun simctl io "$device" screenshot "build/shots/$shot-$view.png"
     alive || { echo "Closed by itself during $view"; exit 1; }
     shot=$((shot + 1))
 done
+grep BACK "$folder/Extensions/log.txt" | tail -n 6
+[ "$(grep -c 'BACK .*: button true' "$folder/Extensions/log.txt")" = 3 ] || { echo "The back button is gray with a page to go back to"; exit 1; }
 find "$files" -type f -exec ls -l {} +
 [ -s "$files/Apps/Lindero.ipa" ] || { echo "The download isn't in its folder"; exit 1; }
 find "$files" -name '*.png' -size +10k | grep -q . || { echo "No picture of the whole page"; exit 1; }

@@ -90,6 +90,7 @@ final class WebTab: NSObject, ObservableObject {
         webView.publisher(for: \.url).sink { [weak self] value in
             guard let self, let value else { return }
             url = value
+            checkDirectionsSoon()
             store?.pageChanged(id, url: value, title: nil)
             Extensions.shared.pageChanged(id, .URL)
             // Sites that change the address without loading a page.
@@ -103,11 +104,12 @@ final class WebTab: NSObject, ObservableObject {
         webView.publisher(for: \.isLoading).sink { [weak self] value in
             guard let self else { return }
             isLoading = value
+            checkDirectionsSoon()
             Extensions.shared.pageChanged(id, .loading)
         }.store(in: &watchers)
         webView.publisher(for: \.estimatedProgress).sink { [weak self] in self?.progress = $0 }.store(in: &watchers)
-        webView.publisher(for: \.canGoBack).sink { [weak self] in self?.canGoBack = $0 }.store(in: &watchers)
-        webView.publisher(for: \.canGoForward).sink { [weak self] in self?.canGoForward = $0 }.store(in: &watchers)
+        webView.publisher(for: \.canGoBack).sink { [weak self] _ in self?.checkDirectionsSoon() }.store(in: &watchers)
+        webView.publisher(for: \.canGoForward).sink { [weak self] _ in self?.checkDirectionsSoon() }.store(in: &watchers)
         webView.publisher(for: \.hasOnlySecureContent).sink { [weak self] in self?.isSecure = $0 }.store(in: &watchers)
         if webView.responds(to: Selector((Self.soundKey))) {
             isWatchingSound = true
@@ -136,6 +138,21 @@ final class WebTab: NSObject, ObservableObject {
         unsafeBitCast(method, to: Mute.self)(webView, Self.muteSelector, muted ? 1 : 0)
     }
 
+    /// WebKit doesn't always say so when there's a page to go back to, which left the button gray. So its list is looked at
+    /// after everything that could have changed it, a moment later, when the list is up to date.
+    private func checkDirectionsSoon() {
+        DispatchQueue.main.async { [weak self] in self?.checkDirections() }
+    }
+
+    private func checkDirections() {
+        let list = webView.backForwardList
+        // After an address that didn't open, going back means the page that is still underneath.
+        let back = webView.canGoBack || list.backItem != nil || (failure != nil && list.currentItem != nil)
+        let forward = webView.canGoForward || list.forwardItem != nil
+        if canGoBack != back { canGoBack = back }
+        if canGoForward != forward { canGoForward = forward }
+    }
+
     // MARK: Actions
 
     func load(_ url: URL) {
@@ -162,8 +179,25 @@ final class WebTab: NSObject, ObservableObject {
     }
 
     func stop() { webView.stopLoading() }
-    func goBack() { failure = nil; webView.goBack() }
-    func goForward() { failure = nil; webView.goForward() }
+    func goBack() {
+        if failure != nil, let current = webView.backForwardList.currentItem {
+            failure = nil
+            url = current.url
+            lastRequest = current.url
+            store?.pageChanged(id, url: current.url, title: current.title)
+        } else if webView.canGoBack {
+            webView.goBack()
+        } else if let item = webView.backForwardList.backItem {
+            webView.go(to: item)
+        }
+        checkDirectionsSoon()
+    }
+
+    func goForward() {
+        failure = nil
+        if webView.canGoForward { webView.goForward() } else if let item = webView.backForwardList.forwardItem { webView.go(to: item) }
+        checkDirectionsSoon()
+    }
     func find() { webView.findInteraction?.presentFindNavigator(showingReplace: false) }
 
     private static let zoomSteps = [0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3]
@@ -279,7 +313,10 @@ extension WebTab: WKNavigationDelegate {
         Downloads.shared.start(download)
     }
 
-    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) { applyZoom() }
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        applyZoom()
+        checkDirectionsSoon()
+    }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         if let url = webView.url { store?.visited(url, title: webView.title ?? "", in: id) }
@@ -292,6 +329,7 @@ extension WebTab: WKNavigationDelegate {
         if error.domain == NSURLErrorDomain && error.code == NSURLErrorCancelled { return }
         if error.domain == "WebKitErrorDomain" && error.code == 102 { return }
         failure = error.localizedDescription
+        checkDirectionsSoon()
         if let lastRequest {
             url = lastRequest
             store?.pageChanged(id, url: lastRequest, title: nil)
