@@ -125,7 +125,10 @@ struct Workspace: Codable, Identifiable, Equatable {
     }
 
     /// Both stay as normal tabs.
-    mutating func separate(_ id: UUID) { pairs?.removeAll { $0.partner(of: id) != nil } }
+    mutating func separate(_ id: UUID) {
+        pairs?.removeAll { $0.partner(of: id) != nil }
+        normalize()
+    }
 
     /// Puts an open tab in a half that was still empty.
     mutating func fillHalf(_ empty: UUID, with id: UUID) {
@@ -215,9 +218,12 @@ struct Workspace: Codable, Identifiable, Equatable {
         }
         // The second half goes wherever the first one is.
         for pair in pairs ?? [] {
-            guard let a = index(of: pair.first), let b = index(of: pair.second) else { continue }
-            tabs[b].groupID = tabs[a].groupID
-            tabs[b].isPinned = tabs[a].isPinned
+            guard let from = index(of: pair.second) else { continue }
+            var second = tabs.remove(at: from)
+            guard let at = index(of: pair.first) else { continue }
+            second.groupID = tabs[at].groupID
+            second.isPinned = tabs[at].isPinned
+            tabs.insert(second, at: at + 1)
         }
         tabs = pinnedItems.flatMap(\.tabs) + sections.flatMap(\.tabs)
         let used = Set(tabs.compactMap(\.groupID))
