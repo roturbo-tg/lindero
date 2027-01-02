@@ -38,6 +38,8 @@ struct ExtensionButton: View {
         .hoverEffect(.highlight)
         .accessibilityLabel(item.name)
         .contextMenu { ExtensionMenu(item: item) }
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { Extensions.shared.buttonFrames[item.id] = $0 }
+        .onDisappear { Extensions.shared.buttonFrames[item.id] = nil }
     }
 }
 

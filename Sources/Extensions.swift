@@ -39,6 +39,9 @@ final class Extensions: NSObject, ObservableObject {
     @Published private(set) var iconChanges = 0
 
     private var contexts: [String: WKWebExtensionContext] = [:]
+    /// Where each extension's button is on screen, so its pop-up can point at it.
+    var buttonFrames: [String: CGRect] = [:]
+    private var popupSizes: [String: CGSize] = [:]
     private var tabs: [UUID: ExtensionTab] = [:]
     private var windows: [UUID: ExtensionWindow] = [:]
     /// What the extensions were last told: windows with their tabs, active tab, and which window is in front.
@@ -468,12 +471,34 @@ extension Extensions: WKWebExtensionControllerDelegate {
                                 for context: WKWebExtensionContext) async throws {
         guard let popup = action.popupViewController, let host = Dialogs.topController() else { throw NotPossible() }
         store?.panel = nil
+        let id = context.uniqueIdentifier
         popup.modalPresentationStyle = .popover
         popup.popoverPresentationController?.sourceView = host.view
+        // From its own button if that's in the top bar, otherwise from the corner with the menu.
         let bounds = host.view.bounds
-        popup.popoverPresentationController?.sourceRect = CGRect(x: bounds.maxX - 90, y: host.view.safeAreaInsets.top + 48, width: 1, height: 1)
+        let corner = CGRect(x: bounds.maxX - 34, y: host.view.safeAreaInsets.top + 48, width: 1, height: 1)
+        popup.popoverPresentationController?.sourceRect = buttonFrames[id].map { host.view.convert($0, from: nil) } ?? corner
         popup.popoverPresentationController?.permittedArrowDirections = .up
+        if let size = popupSizes[id] { popup.preferredContentSize = size }
         host.present(popup, animated: true)
+        Task { await fitPopup(popup, of: action, id: id) }
+    }
+
+    /// Some pop-ups grow after they open, and WebKit then keeps the size from before. The size that fits is used right away next time.
+    private func fitPopup(_ popup: UIViewController, of action: WKWebExtension.Action, id: String) async {
+        for wait in [150, 250, 400, 700, 1200, 2000] {
+            try? await Task.sleep(for: .milliseconds(wait))
+            guard popup.viewIfLoaded?.window != nil, let page = action.popupWebView,
+                  let size = try? await page.evaluateJavaScript("""
+                  [Math.max(document.documentElement.scrollWidth, document.body ? document.body.scrollWidth : 0),
+                   Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0)]
+                  """) as? [Double], size.count == 2 else { return }
+            let shown = page.bounds.size
+            // The same limits that Chrome has.
+            let width = min(max(size[0], shown.width), 800), height = min(max(size[1], shown.height), 600)
+            if width > shown.width + 1 || height > shown.height + 1 { popup.preferredContentSize = CGSize(width: width, height: height) }
+            if shown.width > 50, shown.height > 50 { popupSizes[id] = CGSize(width: width, height: height) }
+        }
     }
 
     /// Some extensions look for a companion app on the computer. There is none, and saying so lets them carry on without it.
